@@ -5,13 +5,24 @@
 import type { ActionEventValue, AgentNode } from "@secondary/contracts/agent-ui";
 import {
   Activity,
+  AlertTriangle,
+  Brain,
   ChartNoAxesColumn,
   CircleCheck,
+  ClipboardCheck,
+  Compass,
   Filter,
+  Flame,
+  FolderKanban,
+  Hash,
+  HelpCircle,
   Info,
+  LayoutGrid,
   Lock,
+  Plug,
   Radar,
   Rows3,
+  Scale,
   Sparkles,
   TriangleAlert,
 } from "lucide-react";
@@ -32,6 +43,21 @@ import { brainLink, pageLink } from "../lib/links";
 import { v3 } from "../views/brains/api";
 import type { NavBrain } from "../views/brains/types";
 import { wikiApi } from "../views/wiki/api";
+import {
+  ActionQueueLeaf,
+  CollectionFeedLeaf,
+  ExcomBriefLeaf,
+  FactBoardLeaf,
+  HealthMatrixLeaf,
+  KnowledgeGapsLeaf,
+  type LeafHelpers,
+  McpFeedLeaf,
+  MemoryPulseLeaf,
+  RadarChartLeaf,
+  ReviewQueueLeaf,
+  StatusStripLeaf,
+  TopicCloudLeaf,
+} from "./AdaptiveLeaves";
 import { cached, insightsOf, type Resolved, useResolved } from "./resolve";
 import type { CardTheme, Density } from "./settings";
 
@@ -151,6 +177,17 @@ const CARD_ICON: Record<string, ReactNode> = {
   DotConstellation: <Radar size={20} />,
   ActivityGrid: <Activity size={20} />,
   PageList: <Rows3 size={20} />,
+  FactBoard: <AlertTriangle size={20} />,
+  CollectionFeed: <FolderKanban size={20} />,
+  ReviewQueue: <ClipboardCheck size={20} />,
+  KnowledgeGaps: <HelpCircle size={20} />,
+  McpFeed: <Plug size={20} />,
+  RadarChart: <Compass size={20} />,
+  ActionQueue: <Flame size={20} />,
+  TopicCloud: <Hash size={20} />,
+  HealthMatrix: <LayoutGrid size={20} />,
+  MemoryPulse: <Brain size={20} />,
+  ExcomBrief: <Scale size={20} />,
 };
 
 // ---------- data-bearing leaves ----------
@@ -874,9 +911,19 @@ function CardNode({ node }: { node: AgentNode }) {
 const asStr = (v: unknown): string => String(v ?? "");
 
 function NodeView({ node }: { node: AgentNode }) {
+  const ctx = useC();
   if (node.partial) return <Skel />;
   const p = node.props as never;
   const q: Record<string, unknown> = node.props;
+  const leafHelpers: LeafHelpers = {
+    inCard: ctx.inCard,
+    table: ctx.table,
+    single: ctx.single,
+    forceTable: ctx.forceTable,
+    onTurn: ctx.onTurn,
+    renderLeaf: (res, children) => <Leaf res={res}>{children}</Leaf>,
+    renderFrame: (props) => <Frame {...props} />,
+  };
   switch (node.type) {
     case "Stack":
     case "Grid": {
@@ -891,6 +938,8 @@ function NodeView({ node }: { node: AgentNode }) {
       return <CardNode node={node} />;
     case "KpiTile":
       return <KpiLeaf p={p} />;
+    case "StatusStrip":
+      return <StatusStripLeaf p={p} h={leafHelpers} />;
     case "DotConstellation":
       return <ConstellationLeaf p={p} />;
     case "Beeswarm":
@@ -903,6 +952,28 @@ function NodeView({ node }: { node: AgentNode }) {
       return <TimelineLeaf p={p} />;
     case "ActivityGrid":
       return <ActivityLeaf p={p} />;
+    case "RadarChart":
+      return <RadarChartLeaf p={p} h={leafHelpers} />;
+    case "FactBoard":
+      return <FactBoardLeaf p={p} h={leafHelpers} />;
+    case "CollectionFeed":
+      return <CollectionFeedLeaf p={p} h={leafHelpers} />;
+    case "ReviewQueue":
+      return <ReviewQueueLeaf p={p} h={leafHelpers} />;
+    case "KnowledgeGaps":
+      return <KnowledgeGapsLeaf p={p} h={leafHelpers} />;
+    case "McpFeed":
+      return <McpFeedLeaf p={p} h={leafHelpers} />;
+    case "ActionQueue":
+      return <ActionQueueLeaf p={p} h={leafHelpers} />;
+    case "TopicCloud":
+      return <TopicCloudLeaf p={p} h={leafHelpers} />;
+    case "HealthMatrix":
+      return <HealthMatrixLeaf p={p} h={leafHelpers} />;
+    case "MemoryPulse":
+      return <MemoryPulseLeaf p={p} h={leafHelpers} />;
+    case "ExcomBrief":
+      return <ExcomBriefLeaf p={p} h={leafHelpers} />;
     case "PageList":
       return <PageListLeaf p={p} />;
     case "PageCard":

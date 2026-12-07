@@ -45,6 +45,30 @@ export function exportRoutes(): Hono<AppEnv> {
     // reach at content level is absent.
     const t = resolveTarget(c, param, "read");
     if (!t) return c.json({ error: "not_found" }, 404);
+    const brainType: "personal" | "team" | "account" | "global" = t.personal
+      ? "personal"
+      : t.param === "core"
+        ? "global"
+        : t.param.startsWith("a_")
+          ? "account"
+          : "team";
+    const rule = await tenantStub(c.env, s.tenantId).entEvalRule({
+      actorType: s.internal ? "agent" : "human",
+      actorRoles: s.principal.roleIds,
+      action: "export",
+      brainId: t.param,
+      brainType,
+      hasFlags: false,
+    });
+    if (rule?.action === "block") {
+      return c.json(
+        {
+          error: "blocked_by_rule",
+          reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+        },
+        403,
+      );
+    }
     const limited = await tenantStub(c.env, s.tenantId).hit(
       `uxv2_export:${s.principal.id}`,
       s.ctx.now,

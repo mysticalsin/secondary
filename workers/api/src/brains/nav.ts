@@ -69,7 +69,7 @@ export function buildNav(cards: readonly BrainCard[]): NavItem[] {
       role: "reader",
       pages: children.reduce((n, c) => n + c.pages, 0),
       health: { score: Math.round(scores.reduce((n, x) => n + x, 0) / scores.length) },
-      lastActivityAt: last.length ? last.reduce((a, b) => (a > b ? a : b)) : null,
+      lastActivityAt: last.length ? ([...last].sort().at(-1) ?? null) : null,
       group: "governance",
       governanceId,
       children,

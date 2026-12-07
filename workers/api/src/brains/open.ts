@@ -74,13 +74,15 @@ function factsOf(type: BrainType, vn: ViewNode, org: ReturnType<typeof requireOr
   return { type, restricted, nda };
 }
 
-export async function brainOf(c: C, param: string, humanIds?: string[]): Promise<Brain | null> {
+export type BrainTarget = Omit<Brain, "can" | "role">;
+
+/** Synchronously resolve an admitted brain target & DO stub without any RPC. Returns null if not admitted. */
+export function brainTargetOf(c: C, param: string): BrainTarget | null {
   const s = sess(c);
   const view = viewOf(s);
-  let b: Omit<Brain, "can" | "role">;
   if (param === "me" || param === personalRootId(s.principal.id)) {
     const scope = personalScope(s.principal.id);
-    b = {
+    return {
       param: "me",
       nodeId: personalRootId(s.principal.id),
       scope,
@@ -92,7 +94,6 @@ export async function brainOf(c: C, param: string, humanIds?: string[]): Promise
       vn: null,
       stub: workspaceStub(c.env, s.tenantId, scope),
     };
-    return { ...b, role: null, can: { contribute: true, edit: true, decide: true, manage: true } };
   }
   if (!NODE_ID.test(param)) return null;
   const vn = view.nodes.get(param);
@@ -100,7 +101,7 @@ export async function brainOf(c: C, param: string, humanIds?: string[]): Promise
   const scope = scopeOfNode(vn);
   const type = brainTypeOf(vn.kind);
   if (!scope || !type) return null;
-  b = {
+  return {
     param,
     nodeId: vn.id,
     scope,
@@ -112,20 +113,37 @@ export async function brainOf(c: C, param: string, humanIds?: string[]): Promise
     vn,
     stub: workspaceStub(c.env, s.tenantId, scope),
   };
-  const ids = humanIds ?? (await humanIdsOf(c.env, s));
-  const role = await b.stub.brainRoleOf(ids);
+}
+
+/** Combine a resolved BrainTarget with the stored brain role returned by a DO bundle. */
+export function buildBrainWithRole(c: C, b: BrainTarget, role: BrainRole | null): Brain {
+  if (b.personal) {
+    return { ...b, role: null, can: { contribute: true, edit: true, decide: true, manage: true } };
+  }
+  const s = sess(c);
+  const view = b.view;
+  const nodeId = b.nodeId;
   const may = (a: "contribute" | "edit" | "manage_members") =>
-    canDoInView(view, s.principal, vn.id, a).allowed && roleAllows(role, a);
+    canDoInView(view, s.principal, nodeId, a).allowed && roleAllows(role, a);
   return {
     ...b,
     role,
     can: {
       contribute: may("contribute"),
       edit: may("edit"),
-      decide: mayDecide(view, s.principal, vn.id).allowed && roleAllows(role, "review"),
+      decide: mayDecide(view, s.principal, nodeId).allowed && roleAllows(role, "review"),
       manage: may("manage_members"),
     },
   };
+}
+
+export async function brainOf(c: C, param: string, humanIds?: string[]): Promise<Brain | null> {
+  const b = brainTargetOf(c, param);
+  if (!b) return null;
+  if (b.personal) return buildBrainWithRole(c, b, null);
+  const ids = humanIds ?? (await humanIdsOf(c.env, sess(c)));
+  const role = await b.stub.brainRoleOf(ids);
+  return buildBrainWithRole(c, b, role);
 }
 
 /** Open the brain or refuse: 404 when it is not in the view, 403 when the caller lacks the right. */
@@ -172,7 +190,11 @@ export async function directPublish(
   if (cfg.publication !== "direct") return false;
   const type = w.personal ? "personal" : w.vn ? brainTypeOf(w.vn.kind) : null;
   if (!type) return false;
-  const facts: BrainFacts = { type, restricted: !!w.vn?.restricted, nda: !!w.vn?.nda };
+  const facts: BrainFacts = w.personal
+    ? { type: "personal" }
+    : w.vn
+      ? factsOf(type, w.vn, requireOrg(sess(c)))
+      : { type };
   if (effectivePublication(facts, cfg.publication) !== "direct") return false;
   if (w.personal) return true;
   return roleAllows(await w.stub.brainRoleOf(await humanIdsOf(c.env, sess(c))), "edit");

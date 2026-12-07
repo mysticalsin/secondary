@@ -5,6 +5,7 @@ import { Await, fmtDate } from "../../components/ui";
 import { type Key, useI18n } from "../../i18n";
 import { useApp } from "../../state";
 import { useApi } from "../../useApi";
+import { ConnectAnythingSection } from "../mcp/ConnectAnything";
 import { v3 } from "./api";
 import "./brains.css";
 import type { AgentHost, HostId } from "./types";
@@ -316,6 +317,7 @@ export function AgentsSection() {
                 onChange={list.reload}
                 url={configured ?? mcpUrl()}
               />
+              <ConnectAnythingSection handle={handle} mcpEndpoint={configured ?? mcpUrl()} />
             </div>
           );
         }}

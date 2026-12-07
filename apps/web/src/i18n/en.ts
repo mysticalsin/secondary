@@ -1,4 +1,5 @@
 // English. This file defines the keys; fr.ts must define every one of them.
+import { entEn } from "./enterprise";
 import { ux2En } from "./ux2";
 import { v3En } from "./v3";
 import { v4En } from "./v4";
@@ -6,6 +7,7 @@ import { v5En } from "./v5";
 import { v6En } from "./v6";
 
 export const en = {
+  ...entEn,
   ...v4En,
   ...v5En,
   ...v6En,

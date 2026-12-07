@@ -13,7 +13,7 @@ import type { SchemaType } from "./types.ts";
  * Bump when the seed gains content. A dev tenant that finished an older version runs the (idempotent)
  * seed again on its next request; records that already exist are kept as they are.
  */
-export const WIKI_SEED_VERSION = 1;
+export const WIKI_SEED_VERSION = 3;
 
 /** Page types the seed adds to every workspace (the default types stay). Folders in the Brain tree. */
 export const SEED_TYPES: Record<string, SchemaType> = {
@@ -196,7 +196,7 @@ const CORE_TEXT: Record<string, string[]> = {
   ],
 };
 
-function globalDocs(b: Builder, org: Org, now: number): void {
+function globalDocs(b: Builder, org: Org, _now: number): void {
   const bid = "Bid playbook";
   const price = "Pricing method";
   const gono = "Go or no-go criteria";

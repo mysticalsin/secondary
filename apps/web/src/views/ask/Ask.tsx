@@ -1,20 +1,37 @@
-import { ArrowUp, BookOpen, FilePlus2, Lock } from "lucide-react";
+import {
+  ArrowUp,
+  BookOpen,
+  Brain,
+  Check,
+  Copy,
+  FilePlus2,
+  Lock,
+  Plug,
+  Sparkles,
+} from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../../api";
 import { type Key, useI18n } from "../../i18n";
+import { useDraft } from "../../lib/autosave";
 import { AnswerMd } from "../../lib/md";
 import { useReveal } from "../../lib/reveal";
+import { swrInvalidate } from "../../lib/swr";
 import { useApp } from "../../state";
 import { askStream, ux2 } from "../../uxv2/api";
-import type { AskCitation, AskUsage } from "../../uxv2/types";
+import type { AskCitation, AskMcpCitation, AskMemoryCitation, AskUsage } from "../../uxv2/types";
 import { v3 } from "../brains/api";
+import type { BrainCard } from "../brains/types";
+import { memoryApi } from "../mcp/api";
 
 interface Run {
   question: string;
+  scope: string;
   status: "streaming" | "done" | "error";
   stage: string | null;
   citations: AskCitation[];
+  memoryCitations: AskMemoryCitation[];
+  mcpCitations: AskMcpCitation[];
   answer: { markdown: string; unknown: boolean } | null;
   usage: AskUsage | null;
   error: string | null;
@@ -41,12 +58,36 @@ export function brainLink(c: { workspaceId: string; pageId: string }): string {
   return `/brains/${encodeURIComponent(c.workspaceId)}/pages/${encodeURIComponent(c.pageId)}`;
 }
 
-function Answer({ run, onRetry }: { run: Run; onRetry: () => void }) {
+function buildFollowUps(run: Run): string[] {
+  const out: string[] = [];
+  if (run.citations[0]) {
+    out.push(`What risks or open decisions relate to ${run.citations[0].title}?`);
+  }
+  if (run.memoryCitations[0]) {
+    out.push(`What changed recently in ${run.memoryCitations[0].brainLabel} about this topic?`);
+  }
+  if (run.citations.length > 1 && run.citations[1]) {
+    out.push(`Compare ${run.citations[0]?.title ?? ""} and ${run.citations[1].title}`);
+  }
+  return out.slice(0, 3);
+}
+
+function Answer({
+  run,
+  onRetry,
+  onFollowUp,
+}: {
+  run: Run;
+  onRetry: () => void;
+  onFollowUp: (q: string) => void;
+}) {
   const { t } = useI18n();
   const { say } = useApp();
   const md = run.answer?.markdown ?? "";
   const { shown, revealing } = useReveal(md, !!run.answer && !run.answer.unknown);
   const [saved, setSaved] = useState(false);
+  const [remembered, setRemembered] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const save = async () => {
     try {
@@ -61,6 +102,47 @@ function Answer({ run, onRetry }: { run: Run; onRetry: () => void }) {
     }
   };
 
+  const remember = async () => {
+    const targetBrain = run.scope || "me";
+    try {
+      const cleanSummary = md.replace(/\s+/g, " ").trim().slice(0, 900);
+      const res = await memoryApi.retain(targetBrain, {
+        content: `${run.question}: ${cleanSummary}`,
+        type: "world",
+        context: "Saved from Ask",
+        autoSupersede: true,
+      });
+      setRemembered(true);
+      swrInvalidate();
+      say(`Saved to ${targetBrain === "me" ? "Personal" : targetBrain} memory.`, {
+        undoLabel: "Undo",
+        undo: async () => {
+          await memoryApi.archiveUnit(targetBrain, res.unit.id);
+          setRemembered(false);
+          swrInvalidate();
+        },
+      });
+    } catch (e) {
+      say(e instanceof ApiError ? e.reason : t("ask.failed"));
+    }
+  };
+
+  const copyMarkdown = async () => {
+    const citeLines = [
+      ...run.citations.map((c) => `- [Wiki] ${c.title}`),
+      ...run.memoryCitations.map((m) => `- [Memory: ${m.brainLabel}] ${m.text}`),
+    ];
+    const full = `## ${run.question}\n\n${md}${citeLines.length ? `\n\n### Sources\n${citeLines.join("\n")}` : ""}`;
+    try {
+      await navigator.clipboard?.writeText(full);
+      setCopied(true);
+      say("Copied answer with citations.");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      say("Clipboard unavailable in this browser context.");
+    }
+  };
+
   if (run.status === "error")
     return (
       <div className="errorbox" role="alert">
@@ -71,7 +153,7 @@ function Answer({ run, onRetry }: { run: Run; onRetry: () => void }) {
       </div>
     );
 
-  if (run.answer?.unknown)
+  if (run.answer?.unknown && !run.mcpCitations.length && !run.memoryCitations.length)
     return (
       <div className="unknown assemble" data-testid="unknown">
         <Lock size={18} aria-hidden />
@@ -86,6 +168,8 @@ function Answer({ run, onRetry }: { run: Run; onRetry: () => void }) {
         </div>
       </div>
     );
+
+  const followUps = run.status === "done" && !revealing ? buildFollowUps(run) : [];
 
   return (
     <>
@@ -117,11 +201,87 @@ function Answer({ run, onRetry }: { run: Run; onRetry: () => void }) {
           ))}
         </div>
       ) : null}
+      {run.memoryCitations.length ? (
+        <div
+          className="ask-mem-cites"
+          role="region"
+          aria-label="Brain memory recall"
+          data-testid="ask-memory-citations"
+        >
+          <h4>
+            <Brain size={14} aria-hidden /> Grounded Brain Memory ({run.memoryCitations.length})
+          </h4>
+          <ul>
+            {run.memoryCitations.map((mc) => (
+              <li key={mc.id} className="ask-mem-card">
+                <div className="ask-mem-head">
+                  <Link to={`/brains/${encodeURIComponent(mc.workspaceId)}?tab=memory`}>
+                    <strong>{mc.brainLabel}</strong>
+                  </Link>
+                  <span className="ag-badge">{mc.bankType.replace("_", " ")}</span>
+                  <span className="muted small tabular-nums">proof {mc.proofCount}</span>
+                </div>
+                <p>{mc.text}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {run.mcpCitations.length ? (
+        <div className="ask-mcp-cites" role="region" aria-label={t("ent.ask.mcpResults")}>
+          <h4>
+            <Plug size={14} aria-hidden /> {t("ent.ask.mcpResults")}
+          </h4>
+          <ul>
+            {run.mcpCitations.map((mc) => (
+              <li key={`${mc.connectionId}:${mc.tool}`} className="ask-mcp-card">
+                <div className="ask-mcp-head">
+                  <strong>{mc.connectionName}</strong>
+                  <code>{mc.tool}</code>
+                  <span className="muted small tabular-nums">{mc.latencyMs} ms</span>
+                </div>
+                <p>{mc.excerpt}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {run.status === "done" && run.answer && !revealing ? (
-        <div className="row">
+        <div className="ask-action-bar">
+          <button type="button" className="btn sm ghost" onClick={copyMarkdown}>
+            {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}{" "}
+            {copied ? "Copied" : "Copy with citations"}
+          </button>
+          <button
+            type="button"
+            className="btn sm ghost"
+            onClick={remember}
+            disabled={remembered}
+            data-testid="ask-remember-btn"
+          >
+            <Brain size={13} aria-hidden />{" "}
+            {remembered ? "Saved in memory" : "Remember in Brain Memory"}
+          </button>
           <button type="button" className="btn sm ghost" onClick={save} disabled={saved}>
             {saved ? t("ask.savedbtn") : t("ask.save")}
           </button>
+        </div>
+      ) : null}
+      {followUps.length ? (
+        <div className="ask-followups" role="group" aria-label="Suggested follow-up questions">
+          <span className="muted small">
+            <Sparkles size={12} aria-hidden /> Follow up:
+          </span>
+          {followUps.map((fq) => (
+            <button
+              key={fq}
+              type="button"
+              className="ask-followup-chip"
+              onClick={() => onFollowUp(fq)}
+            >
+              {fq}
+            </button>
+          ))}
         </div>
       ) : null}
     </>
@@ -134,8 +294,12 @@ function UsageFooter({ u }: { u: AskUsage }) {
   return (
     <footer className="usage-foot" data-testid="usage-foot">
       <p>
-        <span>{t("ask.usage.used", { n: nf.format(u.inputTokens + u.outputTokens) })}</span>
-        <span className="saved">{t("ask.usage.saved", { pct: Math.round(u.savedPct * 100) })}</span>
+        <span className="tabular-nums">
+          {t("ask.usage.used", { n: nf.format(u.inputTokens + u.outputTokens) })}
+        </span>
+        <span className="saved tabular-nums">
+          {t("ask.usage.saved", { pct: Math.round(u.savedPct * 100) })}
+        </span>
       </p>
       <details>
         <summary>{t("ask.usage.how")}</summary>
@@ -155,23 +319,28 @@ export function Ask() {
   const { t } = useI18n();
   const { me } = useApp();
   const role = me?.principal.roleIds[0] ?? "";
-  // Questions come from the pages this person can read, so each one has an answer. If the server
-  // cannot say (older server, mock), the role's fixed list stands in. A person who can read no
-  // page gets no suggestions rather than ones that would end in "unknown".
   const [served, setServed] = useState<string[] | null | "failed">(null);
+  const [brains, setBrains] = useState<BrainCard[]>([]);
+  const [scope, setScope] = useState("");
   useEffect(() => {
     let live = true;
     ux2
       .suggestions()
       .then((r) => live && setServed(r.questions.map((x) => x.q)))
       .catch(() => live && setServed("failed"));
+    v3.brains()
+      .then((r) => live && setBrains(r.brains))
+      .catch(() => {});
     return () => {
       live = false;
     };
   }, []);
   const fixed = (ROLE_IDEAS[role] ?? DEFAULT_IDEAS).map((k) => t(k));
   const ideas = served === null ? [] : served === "failed" ? fixed : served;
-  const [text, setText] = useState("");
+  const draft = useDraft("ask.query", "");
+  const text = draft.value;
+  const setText = draft.setValue;
+  const [includeMcp, setIncludeMcp] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
   const abort = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -183,20 +352,26 @@ export function Ask() {
       const qn = question.trim();
       if (!qn) return;
       abort.current?.abort();
-      setText("");
+      draft.clearDraft();
       const ctl = new AbortController();
       abort.current = ctl;
       setRun({
         question: qn,
+        scope,
         status: "streaming",
         stage: null,
         citations: [],
+        memoryCitations: [],
+        mcpCitations: [],
         answer: null,
         usage: null,
         error: null,
       });
       try {
-        for await (const ev of askStream(qn, ctl.signal)) {
+        for await (const ev of askStream(qn, ctl.signal, {
+          includeMcp,
+          ...(scope ? { scope } : {}),
+        })) {
           if (ctl.signal.aborted) return;
           setRun((r) => {
             if (!r) return r;
@@ -205,6 +380,10 @@ export function Ask() {
                 return { ...r, stage: ev.data.stage };
               case "citation":
                 return { ...r, citations: [...r.citations, ev.data] };
+              case "memory_citation":
+                return { ...r, memoryCitations: [...r.memoryCitations, ev.data] };
+              case "mcp_citation":
+                return { ...r, mcpCitations: [...r.mcpCitations, ev.data] };
               case "answer":
                 return { ...r, answer: ev.data };
               case "usage":
@@ -230,7 +409,7 @@ export function Ask() {
         );
       }
     },
-    [t],
+    [t, includeMcp, scope, draft.clearDraft],
   );
 
   const submit = (e: FormEvent) => {
@@ -269,6 +448,36 @@ export function Ask() {
             <ArrowUp size={22} aria-hidden />
           </button>
         </form>
+        <div className="ask-controls-row">
+          {brains.length > 0 ? (
+            <label className="ask-scope-select">
+              <span className="muted small">Scope:</span>
+              <select
+                className="select sm"
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+                aria-label="Filter Ask by brain"
+                data-testid="ask-scope-select"
+              >
+                <option value="">All admitted brains</option>
+                {brains.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.id === "me" ? t("v4.personal") : b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="ask-mcp-toggle">
+            <input
+              type="checkbox"
+              checked={includeMcp}
+              onChange={(e) => setIncludeMcp(e.target.checked)}
+            />
+            <Plug size={13} aria-hidden />
+            <span>{t("ent.ask.includeMcp")}</span>
+          </label>
+        </div>
         {!run && ideas.length ? (
           <ul className="ideas" aria-label={t("ask2.ideas")}>
             {ideas.map((q) => (
@@ -297,7 +506,14 @@ export function Ask() {
               {stageText}
             </p>
           ) : null}
-          <Answer run={run} onRetry={() => void ask(run.question)} />
+          <Answer
+            run={run}
+            onRetry={() => void ask(run.question)}
+            onFollowUp={(fq) => {
+              setText(fq);
+              void ask(fq);
+            }}
+          />
           {run.usage ? <UsageFooter u={run.usage} /> : null}
         </section>
       ) : null}

@@ -144,7 +144,19 @@ describe("the request to the model", () => {
       { type: "text", text: agentSystemPrompt(), cache_control: { type: "ephemeral" } },
     ]);
     expect((b.tools as Loose[]).map((x) => x.name).sort()).toEqual(
-      ["brain_insights", "list_brains", "read_page", "search", "wiki_facts"].sort(),
+      [
+        "brain_insights",
+        "knowledge_gaps",
+        "list_brains",
+        "mcp_list_connections",
+        "mcp_query",
+        "memory_recall",
+        "memory_reflect",
+        "read_page",
+        "search",
+        "user_profile",
+        "wiki_facts",
+      ].sort(),
     );
     for (const tool of b.tools as Loose[]) {
       expect(tool.input_schema.type).toBe("object");

@@ -1,4 +1,4 @@
-import { getPersona, request } from "../../api";
+import { request } from "../../api";
 import type { SeenChanges } from "../../uxv2/types";
 import type {
   MeetingInput,
@@ -17,15 +17,11 @@ import type {
 const q = encodeURIComponent;
 const base = (ws: string) => `/v1/wiki/${q(ws)}`;
 
-// The map asks for every wiki's health on each visit. A short cache per persona keeps that cheap.
-let healthCache: { at: number; persona: string | null; rows: Promise<WikiHealthRow[]> } | null =
-  null;
+let healthCache: { at: number; rows: Promise<WikiHealthRow[]> } | null = null;
 const fetchHealth = (): Promise<WikiHealthRow[]> => {
-  const persona = getPersona();
-  if (healthCache && healthCache.persona === persona && Date.now() - healthCache.at < 30_000)
-    return healthCache.rows;
+  if (healthCache && Date.now() - healthCache.at < 30_000) return healthCache.rows;
   const rows = request<WikiHealthRow[]>("GET", "/v1/wiki/health");
-  healthCache = { at: Date.now(), persona, rows };
+  healthCache = { at: Date.now(), rows };
   rows.catch(() => {
     healthCache = null;
   });

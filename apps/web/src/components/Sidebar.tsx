@@ -2,27 +2,34 @@ import {
   BookOpen,
   Building2,
   ChevronRight,
+  FileDiff,
   FileText,
   Globe,
   House,
   LayoutGrid,
   ListChecks,
   Lock,
+  LogOut,
+  Network,
   PanelLeftClose,
+  Plug,
+  Scale,
   Settings,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useMatch } from "react-router-dom";
-import { getPersona } from "../api";
+import { excomApi } from "../agent/resolve";
+import { api } from "../api";
 import { useI18n } from "../i18n";
 import { buildContents, type ContentNode } from "../lib/contents";
 import { displayName, initialsOf } from "../lib/people";
-import { PERSONAS } from "../personas";
+import { swrPrefetch } from "../lib/swr";
 import { useApp } from "../state";
 import { useApi } from "../useApi";
 import { ux2 } from "../uxv2/api";
 import { v3 } from "../views/brains/api";
 import type { NavBrain, NavItem } from "../views/brains/types";
+import { changesApi, federatedGraphApi, showcaseApi } from "../views/mcp/api";
 import { QUESTIONS_CHANGED } from "../views/waiting/events";
 import { wikiApi } from "../views/wiki/api";
 
@@ -146,7 +153,12 @@ function BrainLink({
   active: string | null;
   icon: React.ReactNode;
 }) {
+  const { epoch } = useApp();
   const on = active === b.id;
+  const prefetch = () => {
+    swrPrefetch(`${epoch}:brain:${b.id}`, () => v3.brain(b.id));
+    swrPrefetch(`${epoch}:wiki-idx:${b.id}`, () => wikiApi.index(b.id));
+  };
   return (
     <li>
       <NavLink
@@ -154,6 +166,8 @@ function BrainLink({
         end
         className={`nrow${on ? " active" : ""}`}
         aria-current={on ? "page" : undefined}
+        onPointerEnter={prefetch}
+        onFocus={prefetch}
       >
         {icon}
         <span className="lbl">{b.name}</span>
@@ -164,8 +178,8 @@ function BrainLink({
 }
 
 function UserMenu() {
-  const { me, setPersona } = useApp();
-  const { t, td, lang, setLang } = useI18n();
+  const { me, refreshSession } = useApp();
+  const { t, lang, setLang } = useI18n();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -187,8 +201,11 @@ function UserMenu() {
     };
   }, [open]);
   const name = displayName(me);
-  const dev = me?.env === "dev";
-  const personaId = me?.persona ?? getPersona() ?? "";
+  const signOut = async () => {
+    setOpen(false);
+    await api.logout().catch(() => {});
+    refreshSession();
+  };
   return (
     <div className="usermenu" ref={box}>
       {open ? (
@@ -211,22 +228,10 @@ function UserMenu() {
               </button>
             ))}
           </div>
-          {dev ? (
-            <div className="mi-field">
-              <label htmlFor="persona">{t("shell.persona")}</label>
-              <select
-                id="persona"
-                className="select"
-                value={personaId}
-                onChange={(e) => setPersona(e.target.value)}
-              >
-                {PERSONAS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {td("role", p.id, p.label)}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {me ? (
+            <button type="button" role="menuitem" className="mi" onClick={signOut}>
+              <LogOut size={15} aria-hidden /> {lang === "fr" ? "Déconnexion" : "Sign out"}
+            </button>
           ) : null}
         </div>
       ) : null}
@@ -247,8 +252,8 @@ function UserMenu() {
 }
 
 export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: () => void }) {
-  const { t } = useI18n();
-  const { me } = useApp();
+  const { t, lang } = useI18n();
+  const { me, epoch } = useApp();
   const nav = useApi(() => v3.nav(), []);
   const waiting = useApi(() => ux2.questions(), []);
   useEffect(() => {
@@ -265,6 +270,29 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
   const n = waiting.data?.length ?? 0;
   const brainIcon = (i: NavItem | NavBrain) =>
     i.type === "account" ? <Building2 size={16} aria-hidden /> : <BookOpen size={16} aria-hidden />;
+  const prefetchExcom = () => {
+    swrPrefetch(`${epoch}:excom-brief`, () => excomApi.brief("all", 10));
+  };
+  const prefetchGraph = () => {
+    swrPrefetch(`${epoch}:graph:all:now:1:1:1:1`, () =>
+      federatedGraphApi.get({
+        scope: "all",
+        includeWiki: true,
+        includeMemory: true,
+        includeConflicts: true,
+        includeHistory: true,
+        limit: 190,
+      }),
+    );
+  };
+  const prefetchChanges = () => {
+    swrPrefetch(`${epoch}:changes:all:90:`, () =>
+      changesApi.brains({ brain: "all", days: 90, limit: 50 }),
+    );
+  };
+  const prefetchShowcase = () => {
+    swrPrefetch(`${epoch}:brains:showcase`, () => showcaseApi.get());
+  };
   void me;
   return (
     <aside className="side" aria-label={t("shell.main")}>
@@ -290,6 +318,45 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
             </NavLink>
           </li>
           <li>
+            <NavLink
+              to="/excom"
+              className="nrow"
+              onMouseEnter={prefetchExcom}
+              onFocus={prefetchExcom}
+            >
+              <Scale size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Salle de décision Comex" : "ExCom Decision Room"}
+              </span>
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
+              to="/graph"
+              className="nrow"
+              onMouseEnter={prefetchGraph}
+              onFocus={prefetchGraph}
+            >
+              <Network size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Graphe de connaissances" : "Knowledge Graph"}
+              </span>
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
+              to="/changes"
+              className="nrow"
+              onMouseEnter={prefetchChanges}
+              onFocus={prefetchChanges}
+            >
+              <FileDiff size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Changements & Diffs .md" : "Changes & MD Diffs"}
+              </span>
+            </NavLink>
+          </li>
+          <li>
             <NavLink to="/waiting" className="nrow">
               <ListChecks size={16} aria-hidden />
               <span className="lbl">{t("v4.waiting")}</span>
@@ -299,6 +366,14 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
                   <span className="sr-only"> {t("nav.waiting")}</span>
                 </span>
               ) : null}
+            </NavLink>
+          </li>
+          <li>
+            <NavLink to="/connectors" className="nrow">
+              <Plug size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Connecteurs & MCP" : "Connectors & MCP"}
+              </span>
             </NavLink>
           </li>
         </ul>
@@ -346,9 +421,17 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
             <BrainLink key={b.id} b={b} active={active} icon={<Globe size={16} aria-hidden />} />
           ))}
           <li>
-            <NavLink to="/brains" end className="nrow">
+            <NavLink
+              to="/brains"
+              end
+              className="nrow"
+              onMouseEnter={prefetchShowcase}
+              onFocus={prefetchShowcase}
+            >
               <LayoutGrid size={16} aria-hidden />
-              <span className="lbl">{t("v4.allbrains")}</span>
+              <span className="lbl">
+                {lang === "fr" ? "Départements & Cas d'usage" : "Departments & Use Cases"}
+              </span>
             </NavLink>
           </li>
         </ul>

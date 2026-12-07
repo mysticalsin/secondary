@@ -2,6 +2,8 @@
 interface Env {
   /** Secret. Required by POST /v1/admin/seed. */
   SEED_TOKEN?: string;
+  /** Secret (at least 32 characters). Required by POST /v1/admin/bootstrap in non-dev environments. */
+  BOOTSTRAP_TOKEN?: string;
   /** Secret (at least 32 characters). Shared with workers/mcp to verify signed internal calls. */
   INTERNAL_HMAC_KEY?: string;
   /** Vars. Key id of INTERNAL_HMAC_KEY (default k1) and, during a rotation, the previous key and its id (default k0). */
@@ -65,4 +67,12 @@ interface Env {
   /** Var. Wiki searches per person and minute (default 30), and wiki writes per person and minute (default 30). */
   WIKI_SEARCH_PER_MIN?: string;
   WIKI_WRITE_PER_MIN?: string;
+  /** Secret (at least 32 characters). Encrypts external MCP connector credentials at rest (AES-GCM-256). */
+  MCP_CRED_KEY?: string;
+  /** Secret/Var. Optional comma-separated allowlist of emails permitted to access this deployment (fail-closed 403 for all others). */
+  ALLOWED_EMAILS?: string;
+  /** Secret. Optional JSON map of bootstrap roles/memberships provisioned once on first sign-in when a principal has no roles yet. */
+  BOOTSTRAP_GRANTS?: string;
+  /** Secret. Optional GitHub read-only token for repo Markdown change inspection (falls back to public API when unset). */
+  GITHUB_TOKEN?: string;
 }

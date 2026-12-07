@@ -6,6 +6,11 @@
 // directly (the brain's own publication mode).
 
 import { Hono } from "hono";
+import { checkIdempotency, storeIdempotency } from "../lib/idempotency.ts";
+import { autoRetainPublished } from "../memory/auto-retain.ts";
+import { switchedOff } from "../ops-admin.ts";
+import { detectSensitivity } from "../sensitivity.ts";
+import { tenantStub } from "../stubs.ts";
 import type { AppDeps, AppEnv } from "../types.ts";
 import { audit, bad, type C, notFound, readObject, sess, text } from "../ux/util.ts";
 import { pageVisible, readableMany } from "../wiki/routes.ts";
@@ -43,6 +48,26 @@ async function submit(
   input: { title: string; rationale: string; publishDirect: boolean },
 ): Promise<Response> {
   const s = sess(c);
+  if (!s.switches.contribute) return c.json(switchedOff("contribute"), 503);
+  const hasFlags = detectSensitivity({ title: draft.title, body: draft.markdown }).length > 0;
+  const rule = await tenantStub(c.env, s.tenantId).entEvalRule({
+    actorType: s.internal ? "agent" : "human",
+    actorRoles: s.principal.roleIds,
+    action: draft.baseRevision === null ? "propose_page" : "propose_change",
+    brainId: b.param,
+    brainType: b.facts.type,
+    hasFlags,
+  });
+  if (rule?.action === "block") {
+    return c.json(
+      {
+        error: "blocked_by_rule",
+        reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+      },
+      403,
+    );
+  }
+  const effectiveDirect = input.publishDirect && rule?.action !== "require_review";
   const [ok] = await readableMany(c, [
     {
       w: { view: b.view, personal: b.personal, stub: b.stub },
@@ -69,12 +94,26 @@ async function submit(
     {
       plane: b.plane,
       readable: [...(ok?.keys() ?? [])],
-      ...(input.publishDirect ? { publishDirect: true } : {}),
+      ...(effectiveDirect ? { publishDirect: true } : {}),
     },
   );
   if (!res.ok)
     return c.json({ error: res.code, reason: res.message }, res.code === "not_found" ? 404 : 409);
   if (!res.created) return c.json({ error: "nothing_to_propose", reason: res.reason }, 422);
+  if (res.autoAccepted) {
+    await autoRetainPublished({
+      stub: b.stub,
+      gateNodeId: b.nodeId,
+      personal: b.personal,
+      authorId: s.principal.id,
+      title: draft.title,
+      markdown: draft.markdown,
+      sourceIds: citationsOf(draft.markdown),
+      context: `Published page: ${draft.title}`,
+      tags: ["wiki_published"],
+      now: s.ctx.now,
+    });
+  }
   return c.json(
     {
       ok: true,
@@ -94,6 +133,8 @@ export function pushRoutes(_deps: AppDeps): Hono<AppEnv> {
   r.post("/brains/:id/push/page", async (c) => {
     const b = await needBrain(c, c.req.param("id"), "contribute");
     if (b instanceof Response) return b;
+    const idem = checkIdempotency(c);
+    if (idem?.hit) return idem.hit;
     const body = await readObject(c);
     const title = cleanText(text(body.title, 1, 120, "invalid_title"), 120);
     const md = text(body.markdown, 1, MAX_MD, "invalid_markdown");
@@ -114,7 +155,7 @@ export function pushRoutes(_deps: AppDeps): Hono<AppEnv> {
       }))
     )
       return c.json({ error: "audit_unavailable" }, 503);
-    return submit(
+    const res = await submit(
       c,
       b,
       { pageId, type: cur?.type ?? type, title, baseRevision: cur?.revision ?? null, markdown: md },
@@ -124,6 +165,14 @@ export function pushRoutes(_deps: AppDeps): Hono<AppEnv> {
         publishDirect: false,
       },
     );
+    if (idem && res.status >= 200 && res.status < 300) {
+      const payload = await res
+        .clone()
+        .json()
+        .catch(() => null);
+      if (payload) return storeIdempotency(c, idem.key, res.status, payload);
+    }
+    return res;
   });
 
   // A new version of a page that exists and that the caller can read.
@@ -141,7 +190,7 @@ export function pushRoutes(_deps: AppDeps): Hono<AppEnv> {
         : cleanText(text(body.rationale, 0, 500, "invalid_rationale"), 500) ||
           "proposed by an agent";
     const cur = await b.stub.wikiPage(pageId);
-    if (!cur || cur.status !== "published" || GENERATED[cur.type]) throw notFound();
+    if (cur?.status !== "published" || GENERATED[cur.type]) throw notFound();
     // A page with no readable source is not there for this caller (H-02).
     const [seen] = await readableMany(c, [
       {

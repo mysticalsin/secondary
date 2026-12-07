@@ -1,4 +1,4 @@
-import { ApiError, getPersona, MOCK, request } from "../../api";
+import { ApiError, request } from "../../api";
 import { getLang, translate } from "../../i18n";
 import type {
   AccessView,
@@ -115,8 +115,7 @@ export const v3 = {
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 /**
- * POST the raw archive. The mock gets the file's name and size only (it makes up classifier results).
- * With `dryRun` the API answers with the classifier's verdicts and stores nothing.
+ * POST the raw archive. With `dryRun` the API answers with the classifier's verdicts and stores nothing.
  */
 export function importArchive(id: string, format: ImportFormat, file: File): Promise<ImportResult>;
 export function importArchive(
@@ -132,12 +131,6 @@ export async function importArchive(
   dryRun?: true,
 ): Promise<ImportResult | ImportPreview> {
   const path = `${b(id)}/import?format=${format}${dryRun ? "&dryRun=1" : ""}`;
-  if (MOCK)
-    return request<ImportResult | ImportPreview>("POST", path, {
-      fileName: file.name,
-      size: file.size,
-    });
-  const persona = getPersona();
   const res = await fetch(path, {
     method: "POST",
     headers: {
@@ -145,7 +138,6 @@ export async function importArchive(
       "Content-Type": file.name.toLowerCase().endsWith(".json")
         ? "application/json"
         : "application/zip",
-      ...(persona ? { "X-Demo-Persona": persona } : {}),
     },
     body: file,
     credentials: "same-origin",

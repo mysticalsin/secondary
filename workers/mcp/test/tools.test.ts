@@ -33,6 +33,18 @@ const CONTRACT_TOOLS = [
   "propose_page",
   "propose_change",
   "write_session_report",
+  "get_my_knowledge_profile",
+  "list_knowledge_gaps",
+  "list_external_mcp_sources",
+  "query_external_mcp",
+  "memory_overview",
+  "memory_recall",
+  "memory_recall_all",
+  "memory_reflect",
+  "memory_retain",
+  "memory_consolidate",
+  "excom_brief",
+  "excom_stress_test",
 ];
 
 beforeEach(async () => {
@@ -71,10 +83,20 @@ describe("tool list", () => {
       "get_account",
       "list_review_queue",
       "render_view",
+      "get_my_knowledge_profile",
+      "list_knowledge_gaps",
+      "list_external_mcp_sources",
+      "query_external_mcp",
+      "memory_overview",
+      "memory_recall",
+      "memory_recall_all",
+      "memory_reflect",
+      "excom_brief",
+      "excom_stress_test",
     ]) {
       expect(by[n]?.readOnlyHint, n).toBe(true);
     }
-    for (const n of ["personal_note_create", "contribute"]) {
+    for (const n of ["personal_note_create", "contribute", "memory_retain", "memory_consolidate"]) {
       expect(by[n]).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     }
   });
@@ -335,5 +357,144 @@ describe("audit", () => {
     } finally {
       await env.AUDIT.fetch("https://audit.internal/down", { method: "DELETE" });
     }
+  });
+});
+
+describe("enterprise bidirectional read-only MCP tools", () => {
+  it("routes get_my_knowledge_profile, list_knowledge_gaps, list_external_mcp_sources, and query_external_mcp with secondary.read only", async () => {
+    const t = await getToken({ scope: "secondary.read" });
+    const token = t.token as string;
+
+    const prof = await callTool(token, "get_my_knowledge_profile");
+    expect(prof.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(prof))).toMatchObject({
+      primaryDomain: "business",
+      secondaryDomain: "client",
+      hybrid: true,
+    });
+
+    const gaps = await callTool(token, "list_knowledge_gaps", { brainId: "c_bid", status: "open" });
+    expect(gaps.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(gaps)).gaps).toHaveLength(2);
+
+    const sources = await callTool(token, "list_external_mcp_sources");
+    expect(sources.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(sources)).connections[0]).toMatchObject({
+      id: "mcp_0123456789ab",
+      name: "Salesforce CRM MCP",
+    });
+
+    const query = await callTool(token, "query_external_mcp", {
+      connectionId: "mcp_0123456789ab",
+      tool: "list_deals",
+      arguments: { stage: "active" },
+    });
+    expect(query.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(query))).toMatchObject({ ok: true, tool: "list_deals" });
+
+    const calls = await apiCalls();
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /v1/agent/profile?lang=en",
+      "GET /v1/brains/c_bid/gaps?status=open",
+      "GET /v1/mcp-hub/connections",
+      "POST /v1/mcp-hub/connections/mcp_0123456789ab/invoke",
+    ]);
+    expect(calls[3]?.body).toEqual({
+      kind: "tool",
+      tool: "list_deals",
+      arguments: { stage: "active" },
+    });
+    expect(calls.map((c) => c.principal?.tool)).toEqual([
+      "get_my_knowledge_profile",
+      "list_knowledge_gaps",
+      "list_external_mcp_sources",
+      "query_external_mcp",
+    ]);
+
+    // Reject malformed connection IDs before hitting API
+    const bad = await callTool(token, "query_external_mcp", {
+      connectionId: "../etc/passwd",
+      tool: "list_deals",
+    });
+    expect(bad.json?.error ?? bad.json?.result?.isError).toBeTruthy();
+    expect((await apiCalls()).length).toBe(4);
+  });
+});
+
+describe("Hybrid Hindsight Memory OAuth MCP tools", () => {
+  it("routes overview/recall/reflect under read scope and gates retain/consolidate under contribute scope", async () => {
+    const readOnly = await getToken({ scope: "secondary.read" });
+    expect(readOnly.token).toBeTruthy();
+    const readTok = readOnly.token as string;
+    const ov = await callTool(readTok, "memory_overview", { brain: "c_bid" });
+    expect(ov.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(ov)).brainId).toBe("c_bid");
+
+    const rec = await callTool(readTok, "memory_recall", {
+      brain: "c_bid",
+      query: "EU residency",
+      asOf: "2026-06-01",
+    });
+    expect(rec.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(rec)).results).toHaveLength(1);
+
+    const recAll = await callTool(readTok, "memory_recall_all", {
+      query: "EU residency",
+    });
+    expect(recAll.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(recAll)).brainsSearched).toHaveLength(2);
+
+    const ref = await callTool(readTok, "memory_reflect", {
+      brain: "c_bid",
+      query: "What does Acme require?",
+    });
+    expect(ref.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(ref)).answer).toContain("EU residency");
+
+    // Read-only token is denied on retain and consolidate with HTTP 403 OAuth scope challenge
+    const deniedRetain = await callTool(readTok, "memory_retain", {
+      brain: "c_bid",
+      content: "Acme confirmed EU data residency",
+    });
+    expect(deniedRetain.res.status).toBe(403);
+    expect(deniedRetain.res.headers.get("www-authenticate") ?? "").toContain(
+      'error="insufficient_scope"',
+    );
+    expect(deniedRetain.res.headers.get("www-authenticate") ?? "").toContain(
+      "secondary.contribute",
+    );
+
+    const contrib = await getToken({ scope: "secondary.read secondary.contribute" });
+    expect(contrib.token).toBeTruthy();
+    const contribTok = contrib.token as string;
+    const retained = await callTool(contribTok, "memory_retain", {
+      brain: "c_bid",
+      content: "Acme confirmed EU data residency",
+      type: "world",
+    });
+    expect(retained.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(retained)).unit.id).toBe("mem_new");
+
+    const cons = await callTool(contribTok, "memory_consolidate", { brain: "c_bid" });
+    expect(cons.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(cons)).mentalModelsRefreshed).toBe(1);
+  });
+
+  it("exposes read-only ExCom decision brief and pre-mortem stress-test under secondary.read", async () => {
+    const readOnly = await getToken({ scope: "secondary.read" });
+    const readTok = readOnly.token as string;
+    const brief = await callTool(readTok, "excom_brief", { focus: "all", limit: 6 });
+    expect(brief.json?.result.isError).toBeUndefined();
+    const briefJson = JSON.parse(textOf(brief));
+    expect(briefJson.kpis.portfolioHealth).toBe(76);
+    expect(briefJson.exposureRadar).toHaveLength(1);
+
+    const stress = await callTool(readTok, "excom_stress_test", {
+      proposal: "Move enterprise tier-1 SLA to 45 days",
+    });
+    expect(stress.json?.result.isError).toBeUndefined();
+    const stressJson = JSON.parse(textOf(stress));
+    expect(stressJson.verdict).toBe("needs_alignment");
+    expect(stressJson.conflicts).toHaveLength(1);
   });
 });

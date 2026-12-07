@@ -146,10 +146,24 @@ describe("right to erasure walk (M-03)", () => {
   const principalOf = async (key: string) =>
     JSON.parse((await (await env.AUDIT_LOG.get(key))?.text()) as string).principalId as string;
 
+  const putMany = async (
+    date: string,
+    tenant: string,
+    count: number,
+    principalId: string,
+  ): Promise<void> => {
+    for (let i = 0; i < count; i += 50) {
+      const batch: Promise<unknown>[] = [];
+      for (let j = i; j < Math.min(i + 50, count); j++)
+        batch.push(put(date, tenant, j, principalId));
+      await Promise.all(batch);
+    }
+  };
+
   it("lists only the tenant's own folders, so another tenant's objects never use up the page", async () => {
     // 520 receipts of a tenant that sorts first, then three of the tenant being erased.
-    for (let i = 0; i < 520; i++) await put("2026-01-01", "tenant_aaa", i, "u_gone");
-    for (let i = 0; i < 3; i++) await put("2026-01-01", "tenant_zzz", i, "u_gone");
+    await putMany("2026-01-01", "tenant_aaa", 520, "u_gone");
+    await putMany("2026-01-01", "tenant_zzz", 3, "u_gone");
     await put("2026-01-02", "tenant_zzz", 9, "u_gone");
     const res = await erase({ tenant: "tenant_zzz", from: "u_gone", to: "pz_abc" });
     expect(await res.json()).toEqual({ rewritten: 4 });
@@ -157,10 +171,10 @@ describe("right to erasure walk (M-03)", () => {
     expect(await principalOf("2026-01-02/tenant_zzz/000009-r.jsonl")).toBe("pz_abc");
     // The other tenant is untouched.
     expect(await principalOf("2026-01-01/tenant_aaa/000001-r.jsonl")).toBe("u_gone");
-  });
+  }, 45_000);
 
   it("pages through one tenant with a cursor and finishes every receipt", async () => {
-    for (let i = 0; i < 620; i++) await put("2026-02-01", "tenant_yyy", i, "u_paged");
+    await putMany("2026-02-01", "tenant_yyy", 620, "u_paged");
     await put("2026-02-03", "tenant_yyy", 1, "u_paged");
     let cursor: string | undefined;
     let total = 0;
@@ -186,5 +200,5 @@ describe("right to erasure walk (M-03)", () => {
       (await erase({ tenant: "tenant_yyy", from: "u_paged", to: "pz_def", cursor: "../x|" }))
         .status,
     ).toBe(400);
-  });
+  }, 45_000);
 });

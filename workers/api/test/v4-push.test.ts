@@ -192,7 +192,7 @@ describe("propose_page lands in that brain's waiting list only", () => {
     ).toBe(200);
     const r = await page("me", { title: "Mine direct", markdown: MD("Mine direct") });
     expect((await json<Loose>(r)).status).toBe("candidate");
-    expect(await wsOf(ALPHA, "personal:" + (await meOf())).wikiPage("mine-direct")).toBeNull();
+    expect(await wsOf(ALPHA, `personal:${await meOf()}`).wikiPage("mine-direct")).toBeNull();
   });
 });
 

@@ -21,6 +21,8 @@ import { fieldsFor } from "../brains/fields.ts";
 import { directPublish } from "../brains/open.ts";
 import { checkSourceAccess } from "../connector.ts";
 import { humanIdsOf } from "../human.ts";
+import { mapBatched } from "../lib/batch.ts";
+import { autoRetainPublished } from "../memory/auto-retain.ts";
 import type { CandidateInput } from "../routes.ts";
 import { personalScope, scopeOfNode } from "../scope.ts";
 import { detectSensitivity } from "../sensitivity.ts";
@@ -117,16 +119,14 @@ export async function readableMany(
   const s = sess(c);
   const cache = accessCache.get(c.req.raw) ?? new Map<string, boolean>();
   accessCache.set(c.req.raw, cache);
-  const perGroup = await Promise.all(
-    groups.map(async (g) => {
-      const unique = [...new Set(g.ids)];
-      if (!unique.length) return [];
-      const refs = await g.w.stub.wikiSourceRefs(unique);
-      return refs.filter(
-        (x) => g.w.personal || g.w.view.nodes.get(x.gateNodeId)?.level === "content",
-      );
-    }),
-  );
+  const perGroup = await mapBatched(groups, 10, async (g) => {
+    const unique = [...new Set(g.ids)];
+    if (!unique.length) return [];
+    const refs = await g.w.stub.wikiSourceRefs(unique);
+    return refs.filter(
+      (x) => g.w.personal || g.w.view.nodes.get(x.gateNodeId)?.level === "content",
+    );
+  });
   const need = [
     ...new Set(
       perGroup
@@ -853,6 +853,28 @@ export function wikiRoutes(deps: AppDeps, helpers: PromoteHelpers): Hono<AppEnv>
       sameHuman: await humanIdsOf(c.env, s),
     });
     if (!res.ok) return failResponse(c, res);
+    if (res.applied) {
+      const pv = await w.stub.wikiProposalView(id).catch(() => null);
+      if (pv?.pages?.length) {
+        for (const p of pv.pages.slice(0, 4)) {
+          const live = await w.stub.wikiPage(p.pageId).catch(() => null);
+          if (live && live.status === "published") {
+            await autoRetainPublished({
+              stub: w.stub,
+              gateNodeId: w.nodeId,
+              personal: w.personal,
+              authorId: s.principal.id,
+              title: live.title,
+              markdown: live.markdown,
+              sourceIds: citationsOf(live.markdown),
+              context: `Approved wiki page: ${live.title}`,
+              tags: ["wiki_approved"],
+              now: s.ctx.now,
+            });
+          }
+        }
+      }
+    }
     return c.json({
       ok: true,
       status: res.status,
@@ -907,6 +929,31 @@ export function wikiRoutes(deps: AppDeps, helpers: PromoteHelpers): Hono<AppEnv>
     };
     const refused = await limited(c, "write");
     if (refused) return refused;
+    const brainType: "personal" | "team" | "account" | "global" = w.personal
+      ? "personal"
+      : w.param === "core"
+        ? "global"
+        : w.vn?.kind === "account"
+          ? "account"
+          : "team";
+    const hasFlags = detectSensitivity({ title, body: md }).length > 0;
+    const rule = await tenantStub(c.env, s.tenantId).entEvalRule({
+      actorType: s.internal ? "agent" : "human",
+      actorRoles: s.principal.roleIds,
+      action: cur ? "propose_change" : "propose_page",
+      brainId: w.param,
+      brainType,
+      hasFlags,
+    });
+    if (rule?.action === "block") {
+      return c.json(
+        {
+          error: "blocked_by_rule",
+          reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+        },
+        403,
+      );
+    }
     // A person cites only what they can read themselves (L-01).
     const mine = await readableSources(c, w, citationsOf(md));
     if (
@@ -918,6 +965,7 @@ export function wikiRoutes(deps: AppDeps, helpers: PromoteHelpers): Hono<AppEnv>
       }))
     )
       return c.json({ error: "audit_unavailable" }, 503);
+    const allowDirect = (await directPublish(c, w)) && rule?.action !== "require_review";
     const res = await w.stub.wikiPropose(
       {
         kind: "wiki_ingest",
@@ -938,11 +986,25 @@ export function wikiRoutes(deps: AppDeps, helpers: PromoteHelpers): Hono<AppEnv>
       {
         plane: w.plane,
         readable: [...mine.keys()],
-        ...((await directPublish(c, w)) ? { publishDirect: true } : {}),
+        ...(allowDirect ? { publishDirect: true } : {}),
       },
     );
     if (!res.ok) return failResponse(c, res);
     if (!res.created) return c.json({ error: "nothing_to_propose", reason: res.reason }, 422);
+    if (res.autoAccepted) {
+      await autoRetainPublished({
+        stub: w.stub,
+        gateNodeId: w.nodeId,
+        personal: w.personal,
+        authorId: s.principal.id,
+        title: draft.title,
+        markdown: draft.markdown,
+        sourceIds: citationsOf(draft.markdown),
+        context: `Published wiki page: ${draft.title}`,
+        tags: ["wiki_published"],
+        now: s.ctx.now,
+      });
+    }
     return c.json(
       { ok: true, proposalId: res.id, status: res.autoAccepted ? "published" : "candidate" },
       201,
@@ -1111,6 +1173,29 @@ export function wikiRoutes(deps: AppDeps, helpers: PromoteHelpers): Hono<AppEnv>
         422,
       );
     const s = sess(c);
+    const tenant = tenantStub(c.env, s.tenantId);
+    for (const check of [
+      { brainId: w.param, brainType: "account" as const },
+      { brainId: "core", brainType: "global" as const },
+    ]) {
+      const rule = await tenant.entEvalRule({
+        actorType: s.internal ? "agent" : "human",
+        actorRoles: s.principal.roleIds,
+        action: "promote_to_global",
+        brainId: check.brainId,
+        brainType: check.brainType,
+        hasFlags: false,
+      });
+      if (rule?.action === "block") {
+        return c.json(
+          {
+            error: "blocked_by_rule",
+            reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+          },
+          403,
+        );
+      }
+    }
     const page = await w.stub.wikiPage(idOf(c.req.param("pid")));
     if (page?.status !== "published" || page.type === "overview") throw notFound();
     const b = await readObject(c);

@@ -393,14 +393,6 @@
   color: var(--mute);
   font-size: 14.5px;
 }
-.icard .ag-locked {
-  background: #26262c;
-  border-color: #5a5a63;
-  color: #e8e6ef;
-}
-.icard .ag-locked p {
-  color: #a6a4b2;
-}
 .ag-err {
   display: flex;
   align-items: center;
@@ -443,6 +435,14 @@
 }
 .ag-callout .ag-note {
   color: var(--mute);
+}
+.icard .ag-locked {
+  background: #26262c;
+  border-color: #5a5a63;
+  color: #e8e6ef;
+}
+.icard .ag-locked p {
+  color: #a6a4b2;
 }
 .icard .ag-callout {
   background: #26262c;

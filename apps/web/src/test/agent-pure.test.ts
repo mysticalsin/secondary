@@ -19,6 +19,7 @@ import {
   normalizeSettings,
   readHistory,
   readSettings,
+  setHistoryScope,
   writeHistory,
   writeSettings,
 } from "../agent/settings";
@@ -142,16 +143,19 @@ describe("device settings and history", () => {
     set.mockRestore();
   });
 
-  it("keeps history per persona, drops broken entries, caps it and clears it", () => {
+  it("keeps history per user scope, drops broken entries, caps it and clears it", () => {
     window.localStorage.clear();
-    window.localStorage.setItem("secondary.persona", "ceo");
+    setHistoryScope("u_ceo");
     const e = (n: number) => ({ id: `h${n}`, label: `q${n}`, program: "root = Stack([a])", at: n });
     writeHistory(Array.from({ length: 30 }, (_, i) => e(i)));
     expect(readHistory()).toHaveLength(20);
-    window.localStorage.setItem("secondary.persona", "consultant");
+    setHistoryScope("u_consultant");
     expect(readHistory()).toEqual([]);
-    window.localStorage.setItem("secondary.persona", "ceo");
-    window.localStorage.setItem("secondary.agent.history.ceo", JSON.stringify([{ nope: 1 }, e(1)]));
+    setHistoryScope("u_ceo");
+    window.localStorage.setItem(
+      "secondary.agent.history.u_ceo",
+      JSON.stringify([{ nope: 1 }, e(1)]),
+    );
     expect(readHistory()).toHaveLength(1);
     clearHistory();
     expect(readHistory()).toEqual([]);

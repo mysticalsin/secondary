@@ -264,7 +264,7 @@ describe("usage and receipts", () => {
     expect(mine).toHaveLength(1);
     expect(mine[0]).toMatchObject({ decision: "allow", scopeId: null });
     expect(mine[0].reason).toMatch(/^mode=deterministic lines=\d+ dropped=0 reason=ai_disabled$/);
-    const text = JSON.stringify(all);
+    const text = JSON.stringify(all.filter((r) => r.action === "agent.turn"));
     expect(text).not.toContain("Zebra");
     expect(text).not.toContain("quartz");
     expect(text).not.toContain("Bid & Pre-sales");

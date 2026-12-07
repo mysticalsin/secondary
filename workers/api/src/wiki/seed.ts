@@ -7,6 +7,7 @@ import { ROLE_ORDER } from "@secondary/policy";
 import { getOrg } from "../org.ts";
 import { tenantStub, workspaceStub } from "../stubs.ts";
 import { planWikiSeed, SEED_TYPES, WIKI_SEED_VERSION } from "./seed-content.ts";
+import { seedEnterpriseMemoryAndSignals } from "./seed-memory.ts";
 
 /** Dev only. `WIKI_SEED=off` turns it off (the test configuration does, and so can a local run). */
 export const wikiSeedEnabled = (env: Env): boolean =>
@@ -14,7 +15,17 @@ export const wikiSeedEnabled = (env: Env): boolean =>
 
 export type WikiSeedResult =
   | { status: "off" | "current" | "busy" | "unseeded" }
-  | { status: "seeded"; version: number; workspaces: number; records: number; pages: number };
+  | {
+      status: "seeded";
+      version: number;
+      workspaces: number;
+      records: number;
+      pages: number;
+      memories: number;
+      gaps: number;
+      proposals: number;
+      revisions: number;
+    };
 
 const BATCH = 10;
 
@@ -59,6 +70,7 @@ export async function ensureWikiSeed(
         pages += r.pages;
       });
     }
+    const mem = await seedEnterpriseMemoryAndSignals(env, tenantId, org, now);
     await tenant.seedDone(WIKI_SEED_VERSION);
     return {
       status: "seeded",
@@ -66,6 +78,10 @@ export async function ensureWikiSeed(
       workspaces: plan.length,
       records,
       pages,
+      memories: mem.memoriesCreated,
+      gaps: mem.gapsCreated,
+      proposals: mem.proposalsCreated,
+      revisions: mem.revisionsCreated,
     };
   } catch (e) {
     // The claim expires by itself and the next request tries again.

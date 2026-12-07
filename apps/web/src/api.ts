@@ -1,31 +1,6 @@
 import { getLang, type Key, translate } from "./i18n";
 import type { ActivityEntry, Me, Prefs, SourceRecordView } from "./types";
 
-export const MOCK = import.meta.env.VITE_MOCK === "1";
-
-const PERSONA_KEY = "secondary.persona";
-
-// The persona picker opens on the first persona (CEO), so send that until the viewer picks another.
-// The API ignores this header outside ENVIRONMENT=dev.
-const DEFAULT_PERSONA = "ceo";
-
-export function getPersona(): string | null {
-  try {
-    return window.localStorage.getItem(PERSONA_KEY) ?? DEFAULT_PERSONA;
-  } catch {
-    return DEFAULT_PERSONA;
-  }
-}
-
-export function setPersona(id: string | null): void {
-  try {
-    if (id) window.localStorage.setItem(PERSONA_KEY, id);
-    else window.localStorage.removeItem(PERSONA_KEY);
-  } catch {
-    /* storage unavailable: persona stays default for this page load */
-  }
-}
-
 export class ApiError extends Error {
   status: number;
   reason: string;
@@ -68,23 +43,32 @@ function reasonOf(status: number, data: unknown): string {
 
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
-export async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
-  const persona = getPersona();
-  if (MOCK) {
-    // The dynamic import sits behind a build-time constant, so production builds without
-    // VITE_MOCK=1 drop src/mock/ entirely.
-    const { handle } = await import("./mock/index");
-    return (await handle(method, path, body, persona)) as T;
-  }
+export interface RequestOptions {
+  idempotencyKey?: string;
+}
+
+const TRANSIENT_STATUS = new Set([502, 503, 504]);
+
+export async function request<T>(
+  method: Method,
+  path: string,
+  body?: unknown,
+  opts?: RequestOptions,
+): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (persona) headers["X-Demo-Persona"] = persona;
-  const res = await fetch(path, {
+  if (opts?.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  const init: RequestInit = {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: "same-origin",
-  });
+  };
+  let res = await fetch(path, init);
+  if (method === "GET" && TRANSIENT_STATUS.has(res.status)) {
+    await new Promise((r) => setTimeout(r, 200));
+    res = await fetch(path, init);
+  }
   const text = await res.text();
   let data: unknown = null;
   try {
@@ -93,8 +77,8 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
     data = null;
   }
   if (!res.ok) {
-    const body = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
-    throw new ApiError(res.status, reasonOf(res.status, data), body);
+    const errBody = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    throw new ApiError(res.status, reasonOf(res.status, data), errBody);
   }
   return data as T;
 }
@@ -103,6 +87,9 @@ const q = encodeURIComponent;
 
 export const api = {
   me: () => request<Me>("GET", "/v1/me"),
+  authProviders: () =>
+    request<{ entra: boolean; access: boolean; loginUrl: string }>("GET", "/auth/providers"),
+  logout: () => request<{ ok: boolean }>("POST", "/auth/logout", {}),
   source: (id: string) => request<SourceRecordView>("GET", `/v1/sources/${q(id)}`),
   activity: () => request<ActivityEntry[]>("GET", "/v1/activity"),
   prefs: () => request<Prefs>("GET", "/v1/ux/prefs"),

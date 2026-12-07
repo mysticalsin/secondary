@@ -2,7 +2,7 @@
 // and every refusal carries a reason that the console shows as it came.
 
 import { useEffect, useState } from "react";
-import { ApiError, getPersona, MOCK } from "../../api";
+import { ApiError } from "../../api";
 import { getLang, translate } from "../../i18n";
 import type { Action, AdminGrant as Grant } from "../../types";
 
@@ -140,13 +140,10 @@ export interface Saved {
   change?: Change;
 }
 
-type Method = "GET" | "POST" | "PUT";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
-  if (MOCK) throw new ApiError(501, translate(getLang(), "adm.err.mock"));
   const headers: Record<string, string> = { Accept: "application/json" };
-  const persona = getPersona();
-  if (persona) headers["X-Demo-Persona"] = persona;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(`/v1/admin${path}`, {
     method,

@@ -44,6 +44,7 @@ const names = [
   "AUDIT_KEY_ERASE",
   "PSEUDONYM_KEY",
   "BRIEF_PROOF_KEY",
+  "MCP_CRED_KEY",
 ];
 const secrets = existsSync(secretsPath) ? JSON.parse(readFileSync(secretsPath, "utf8")) : {};
 for (const n of names) secrets[n] ??= randomBytes(24).toString("hex");
@@ -64,6 +65,7 @@ writeFileSync(
     AUDIT_KEY_ERASE: secrets.AUDIT_KEY_ERASE,
     PSEUDONYM_KEY: secrets.PSEUDONYM_KEY,
     BRIEF_PROOF_KEY: secrets.BRIEF_PROOF_KEY,
+    MCP_CRED_KEY: secrets.MCP_CRED_KEY,
     DEV_AUTH_BYPASS_EMAIL: "dev@example.invalid",
     DO_JURISDICTION: "off",
     // wrangler.jsonc names the deployed dev MCP host; locally the connect command must point at this one.

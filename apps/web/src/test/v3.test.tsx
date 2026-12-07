@@ -9,6 +9,7 @@ import { CoachChat, CoachPage } from "../views/brains/Coach";
 import { validate } from "../views/brains/Fields";
 import type { AccessView, AgentHost, CoachView } from "../views/brains/types";
 import { approvalOutcome, batchAction } from "../views/waiting/QuestionCard";
+import { installTestApi } from "./http-stub";
 
 const say = vi.fn();
 vi.mock("../state", () => ({
@@ -19,12 +20,11 @@ vi.mock("../state", () => ({
   }),
 }));
 
-const persona = (p: string) => window.localStorage.setItem("secondary.persona", p);
-
+let stub: ReturnType<typeof installTestApi>;
 beforeEach(() => {
   say.mockReset();
   vi.restoreAllMocks();
-  persona("head_bid");
+  stub = installTestApi("head_bid");
 });
 
 const _accountAccess: AccessView = {
@@ -102,7 +102,7 @@ const coachView: CoachView = {
 };
 
 async function toProposal(manages: boolean) {
-  persona("head_bid");
+  stub.setUser("head_bid");
   render(
     <MemoryRouter>
       <CoachChat id="c_bid" view={coachView} manages={manages} />
@@ -134,7 +134,7 @@ describe("Structure coach: apply is for managers only", () => {
   });
 
   it("the page tells a non-manager there is nothing to do here", async () => {
-    persona("consultant");
+    stub.setUser("consultant");
     render(
       <MemoryRouter initialEntries={["/brains/c_delivery/coach"]}>
         <Routes>

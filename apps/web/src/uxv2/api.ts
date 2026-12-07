@@ -1,4 +1,4 @@
-import { ApiError, getPersona, MOCK, request } from "../api";
+import { ApiError, request } from "../api";
 import { getLang, translate } from "../i18n";
 import type {
   AskEvent,
@@ -83,21 +83,19 @@ export async function* parseSse(body: ReadableStream<Uint8Array>): AsyncGenerato
 export async function* askStream(
   qtext: string,
   signal?: AbortSignal,
+  opts?: { includeMcp?: boolean; scope?: string },
 ): AsyncGenerator<AskEvent, void, void> {
-  if (MOCK) {
-    const { mockAsk } = await import("../mock/uxv2");
-    yield* mockAsk(qtext, getPersona(), signal);
-    return;
-  }
-  const persona = getPersona();
   const res = await fetch("/v1/ask", {
     method: "POST",
     headers: {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
-      ...(persona ? { "X-Demo-Persona": persona } : {}),
     },
-    body: JSON.stringify({ q: qtext }),
+    body: JSON.stringify({
+      q: qtext,
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+      ...(opts?.includeMcp ? { includeMcp: true } : {}),
+    }),
     credentials: "same-origin",
     signal,
   });
@@ -113,33 +111,21 @@ export async function* askStream(
 
 /** Download the portable Markdown export of one workspace. */
 export async function downloadExport(workspaceId: string): Promise<void> {
-  let blob: Blob;
-  if (MOCK) {
-    blob = new Blob(
-      [
-        `Mock export for ${workspaceId}. The live API returns a zip of Markdown (index.md per folder).`,
-      ],
-      { type: "text/plain" },
+  const res = await fetch(`/v1/brain/export?workspaceId=${q(workspaceId)}`, {
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { reason?: string };
+    throw new ApiError(
+      res.status,
+      data.reason ?? translate(getLang(), "err.failed", { status: res.status }),
     );
-  } else {
-    const persona = getPersona();
-    const res = await fetch(`/v1/brain/export?workspaceId=${q(workspaceId)}`, {
-      headers: persona ? { "X-Demo-Persona": persona } : {},
-      credentials: "same-origin",
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { reason?: string };
-      throw new ApiError(
-        res.status,
-        data.reason ?? translate(getLang(), "err.failed", { status: res.status }),
-      );
-    }
-    blob = await res.blob();
   }
+  const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `brain-${workspaceId.replace(/[^a-z0-9_-]/gi, "_")}${MOCK ? ".txt" : ".zip"}`;
+  a.download = `brain-${workspaceId.replace(/[^a-z0-9_-]/gi, "_")}.zip`;
   document.body.append(a);
   a.click();
   a.remove();

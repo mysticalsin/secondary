@@ -31,7 +31,7 @@ const MAX_REASON = 200;
 async function readablePage(c: C, b: Brain, pid: string) {
   if (!PAGE_ID.test(pid)) throw notFound();
   const page = await b.stub.wikiPage(pid);
-  if (!page || page.status !== "published") throw notFound();
+  if (page?.status !== "published") throw notFound();
   const ok = (
     await readableMany(c, [
       { w: { view: b.view, personal: b.personal, stub: b.stub }, ids: citationsOf(page.markdown) },
@@ -258,6 +258,24 @@ export function dataRoutes(_deps: AppDeps): Hono<AppEnv> {
     }
     // A dry run writes nothing (no audit receipt, no proposal): it shows the classifier's verdicts.
     if (dry) return runImport(c, b, format, parsed, true);
+    const s = sess(c);
+    const rule = await tenantStub(c.env, s.tenantId).entEvalRule({
+      actorType: s.internal ? "agent" : "human",
+      actorRoles: s.principal.roleIds,
+      action: "import",
+      brainId: b.param,
+      brainType: b.facts.type,
+      hasFlags: false,
+    });
+    if (rule?.action === "block") {
+      return c.json(
+        {
+          error: "blocked_by_rule",
+          reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+        },
+        403,
+      );
+    }
     if (
       !(await audit(c, {
         action: "brain.import",

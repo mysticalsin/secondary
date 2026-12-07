@@ -49,6 +49,8 @@ export interface CallOpts {
   /** Send this token instead of a valid one for `email`. null sends none. */
   token?: string | null;
   rawBody?: string;
+  /** Custom fetch for testing outbound HTTP (e.g. external MCP servers). */
+  fetch?: typeof fetch;
 }
 
 const defaultApp = createApp({ jwks: () => jwks });
@@ -82,7 +84,13 @@ export const rawEnv = env;
 
 export async function call(path: string, o: CallOpts = {}): Promise<Response> {
   const app =
-    o.now === undefined ? defaultApp : createApp({ jwks: () => jwks, now: () => o.now as number });
+    o.now === undefined && o.fetch === undefined
+      ? defaultApp
+      : createApp({
+          jwks: () => jwks,
+          ...(o.now !== undefined ? { now: () => o.now as number } : {}),
+          ...(o.fetch ? { fetch: o.fetch } : {}),
+        });
   const headers: Record<string, string> = { ...o.headers };
   const token = o.token === undefined ? (o.email ? await sign(o.email) : null) : o.token;
   if (token) headers["Cf-Access-Jwt-Assertion"] = token;

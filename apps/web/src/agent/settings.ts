@@ -1,6 +1,5 @@
 // My Agent preferences and history live on this device only (localStorage), never on the server.
 // Every read and write is wrapped, so a blocked or full store changes nothing but persistence.
-import { getPersona } from "../api";
 
 export type Density = "compact" | "comfortable";
 export type CardTheme = "dark" | "light";
@@ -79,7 +78,11 @@ export interface HistoryEntry {
 const HKEY = "secondary.agent.history";
 const MAX_ENTRIES = 20;
 const MAX_PROGRAM = 8192;
-const hkey = (): string => `${HKEY}.${getPersona() ?? "none"}`;
+let activeScope = "default";
+export const setHistoryScope = (scope: string): void => {
+  activeScope = scope || "default";
+};
+const hkey = (): string => `${HKEY}.${activeScope}`;
 
 const isEntry = (e: unknown): e is HistoryEntry => {
   if (!e || typeof e !== "object") return false;

@@ -25,6 +25,7 @@ import { govClient } from "../admin/client.ts";
 import { manageAuthority, noticeLabel, scopeDescOf, scopeKey } from "../admin/validate.ts";
 import { requireOrg, viewOf } from "../auth.ts";
 import { humanIdsOf } from "../human.ts";
+import { mapBatchedSettled } from "../lib/batch.ts";
 import { scopeOfNode } from "../scope.ts";
 import { tenantStub } from "../stubs.ts";
 import type { AppDeps, AppEnv } from "../types.ts";
@@ -96,11 +97,13 @@ export function brainRoutes(_deps: AppDeps): Hono<AppEnv> {
   /** The cards of these brains, for a caller the view admits to all of them. */
   async function cardsOf(c: C, params: { param: string }[], keep: (b: Brain) => boolean) {
     const humanIds = await humanIdsOf(c.env, sess(c));
-    const opened = (await Promise.all(params.map((p) => brainOf(c, p.param, humanIds)))).filter(
-      (b): b is Brain => b !== null && keep(b),
-    );
+    const opened = (
+      await mapBatchedSettled(params, 10, (p) => brainOf(c, p.param, humanIds), "brains_open")
+    ).filter((b): b is Brain => b !== null && keep(b));
     const seen = await seeBrains(c, opened);
-    return Promise.all(seen.map((x) => cardOf(c, x)));
+    return (await mapBatchedSettled(seen, 10, (x) => cardOf(c, x), "brains_card")).filter(
+      (card): card is NonNullable<typeof card> => card !== null,
+    );
   }
 
   r.get("/brains", async (c) => {

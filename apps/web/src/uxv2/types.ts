@@ -2,12 +2,33 @@
 // are not fixed by the contract yet and are always read defensively.
 import type { ViewPlan } from "../types";
 
+export interface AskMcpCitation {
+  connectionId: string;
+  connectionName: string;
+  tool: string;
+  excerpt: string;
+  latencyMs: number;
+}
+
+export interface AskMemoryCitation {
+  id: string;
+  workspaceId: string;
+  brainLabel: string;
+  bankType: "world" | "experience" | "observation" | "mental_model" | "directive" | string;
+  text: string;
+  proofCount: number;
+  score: number;
+  ranks?: Record<string, number>;
+}
+
 export type AskEvent =
   | { event: "status"; data: { stage: string } }
   | {
       event: "citation";
       data: { pageId: string; title: string; workspaceId: string; sourceIds: string[] };
     }
+  | { event: "memory_citation"; data: AskMemoryCitation }
+  | { event: "mcp_citation"; data: AskMcpCitation }
   | { event: "plan"; data: ViewPlan }
   | { event: "answer"; data: { markdown: string; unknown: boolean } }
   | { event: "usage"; data: AskUsage }

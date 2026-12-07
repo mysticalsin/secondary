@@ -7,16 +7,21 @@ import { Await, ErrorBox, Skeleton } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { InsightsTab } from "../../insights/InsightsTab";
 import { buildContents } from "../../lib/contents";
+import { swrPrefetch } from "../../lib/swr";
 import { useApp } from "../../state";
 import { useApi } from "../../useApi";
 import { ux2 } from "../../uxv2/api";
+import { brainExtraApi, memoryApi } from "../mcp/api";
 import { QUESTIONS_CHANGED } from "../waiting/events";
 import { wikiApi } from "../wiki/api";
 import { v3 } from "./api";
 import { ContentsList, type Filters, NO_FILTER } from "./Contents";
+import { GapsTab } from "./GapsTab";
 import type { BrainHome } from "./types";
 
 const BrainViews = lazy(() => import("../../agent/BrainViews"));
+const GraphTab = lazy(() => import("./GraphTab").then((m) => ({ default: m.GraphTab })));
+const MemoryTab = lazy(() => import("./MemoryTab").then((m) => ({ default: m.MemoryTab })));
 
 export function useBrainName(): (b: { id: string; name: string }) => string {
   const { t } = useI18n();
@@ -157,13 +162,18 @@ function Head({ b }: { b: BrainHome }) {
 export function BrainPage() {
   const { id = "" } = useParams();
   const { t } = useI18n();
+  const { epoch } = useApp();
   const [sp, setSp] = useSearchParams();
-  const TABS = ["contents", "insights", "myview"] as const;
+  const TABS = ["contents", "memory", "graph", "insights", "gaps", "myview"] as const;
   type Tab = (typeof TABS)[number];
   const tab: Tab = TABS.find((k) => k === sp.get("tab")) ?? "contents";
   const pickTab = (next: Tab) => setSp(next === "contents" ? {} : { tab: next }, { replace: true });
-  const home = useApi(() => v3.brain(id), [id]);
-  const idx = useApi(() => wikiApi.index(id), [id]);
+  const prefetchTab = (k: Tab) => {
+    if (k === "memory") swrPrefetch(`${epoch}:memory:${id}`, () => memoryApi.overview(id));
+    else if (k === "graph") swrPrefetch(`${epoch}:graph:${id}`, () => brainExtraApi.graph(id));
+  };
+  const home = useApi(() => v3.brain(id), [id], { swrKey: `brain:${id}` });
+  const idx = useApi(() => wikiApi.index(id), [id], { swrKey: `wiki-idx:${id}` });
   const waitingQ = useApi(() => ux2.questions({ brain: id }), [id]);
   const [filters, setFilters] = useState<Filters>(NO_FILTER);
   const [adding, setAdding] = useState<{ type: string | null } | null>(null);
@@ -223,6 +233,8 @@ export function BrainPage() {
                   aria-selected={tab === k}
                   aria-controls={`bp-${k}`}
                   tabIndex={tab === k ? 0 : -1}
+                  onPointerEnter={() => prefetchTab(k)}
+                  onFocus={() => prefetchTab(k)}
                   onClick={() => pickTab(k)}
                   onKeyDown={(e) => {
                     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -236,13 +248,40 @@ export function BrainPage() {
                     }
                   }}
                 >
-                  {k === "myview" ? t("v6.tab.myview") : t(`v5.tab.${k}` as "v5.tab.contents")}
+                  {k === "myview"
+                    ? t("v6.tab.myview")
+                    : k === "memory"
+                      ? t("ent.memory.tab")
+                      : k === "gaps"
+                        ? t("ent.gaps.tab")
+                        : k === "graph"
+                          ? t("ent.graph.tab")
+                          : t(`v5.tab.${k}` as "v5.tab.contents")}
                 </button>
               ))}
             </div>
+            {tab === "memory" ? (
+              <div role="tabpanel" id="bp-memory" aria-labelledby="bt-memory">
+                <Suspense fallback={<Skeleton n={3} />}>
+                  <MemoryTab brainId={id} />
+                </Suspense>
+              </div>
+            ) : null}
+            {tab === "graph" ? (
+              <div role="tabpanel" id="bp-graph" aria-labelledby="bt-graph">
+                <Suspense fallback={<Skeleton n={3} />}>
+                  <GraphTab brainId={id} />
+                </Suspense>
+              </div>
+            ) : null}
             {tab === "insights" ? (
               <div role="tabpanel" id="bp-insights" aria-labelledby="bt-insights">
                 <InsightsTab brainId={id} />
+              </div>
+            ) : null}
+            {tab === "gaps" ? (
+              <div role="tabpanel" id="bp-gaps" aria-labelledby="bt-gaps">
+                <GapsTab brainId={id} />
               </div>
             ) : null}
             {tab === "myview" ? (

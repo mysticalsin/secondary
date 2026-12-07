@@ -5,10 +5,11 @@
 // only addresses workspaces the caller's admitted view reaches. It does enforce the invariants
 // that belong to the data: exact revision, one approval per person, no self-approval.
 
-import { BrainBase } from "./brains/store.ts";
+import { MEMORY_SNAPSHOT_TABLES, MEMORY_TABLES, MemoryBase } from "./memory/store.ts";
 import { exportTables, replaceTables, type Snapshot } from "./ops-snapshot.ts";
 import { personalKindOf } from "./personal-kind.ts";
 import type { SensitivityFlag } from "./sensitivity.ts";
+import type { SeedMemorySpec } from "./wiki/seed-memory.ts";
 import { WIKI_TABLES, type WikiBase } from "./wiki/store.ts";
 import { isWikiKind } from "./wiki/types.ts";
 
@@ -133,12 +134,13 @@ const SNAPSHOT_TABLES = [
   "contributions",
   "outbox",
   ...WIKI_TABLES,
+  ...MEMORY_SNAPSHOT_TABLES,
 ] as const;
 
 const requiredFor = (releaseTarget: string, plane: string): number =>
   releaseTarget === "global" || plane === "GLOBAL_NONPERSONAL" ? 2 : 1;
 
-export class Workspace extends BrainBase {
+export class Workspace extends MemoryBase {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -200,7 +202,10 @@ export class Workspace extends BrainBase {
           "revisions",
         ])
           this.sql.exec(`DELETE FROM ${t}`);
-      if (reset) this.wikiReset();
+      if (reset) {
+        this.wikiReset();
+        for (const t of MEMORY_TABLES) this.sql.exec(`DELETE FROM ${t}`);
+      }
       for (const r of rows) {
         this.sql.exec(
           `INSERT INTO items (id, label, kind, plane, origin, status, revision, author_id, tags,
@@ -287,6 +292,7 @@ export class Workspace extends BrainBase {
       }
       // Derived knowledge goes with its source (M-02).
       this.wikiForgetSources(ids, Date.now());
+      this.memForgetSources(ids);
     });
     return n;
   }
@@ -593,6 +599,7 @@ export class Workspace extends BrainBase {
       this.sql.exec("DELETE FROM items_fts WHERE id = ?", id);
       this.sql.exec("DELETE FROM items WHERE id = ?", id);
       this.wikiForgetSources([id], Date.now());
+      this.memForgetSources([id]);
     });
     return true;
   }
@@ -953,6 +960,7 @@ export class Workspace extends BrainBase {
       this.sql.exec("UPDATE approvals SET actor_id = ? WHERE actor_id = ?", to, from);
       this.sql.exec("UPDATE edits SET actor_id = ? WHERE actor_id = ?", to, from);
       this.wikiPseudonymise(from, to, aliases);
+      this.memPseudonymise(from, to, aliases);
       for (const r of this.sql
         .exec("SELECT id, user_validated FROM items WHERE user_validated IS NOT NULL")
         .toArray()) {
@@ -974,6 +982,7 @@ export class Workspace extends BrainBase {
     this.ctx.storage.transactionSync(() => {
       n = this.sql.exec("SELECT COUNT(*) AS n FROM items").one().n as number;
       for (const t of SNAPSHOT_TABLES) this.sql.exec(`DELETE FROM ${t}`);
+      for (const t of MEMORY_TABLES) this.sql.exec(`DELETE FROM ${t}`);
     });
     return n;
   }
@@ -1008,7 +1017,256 @@ export class Workspace extends BrainBase {
       }
       // What the personal wiki learned from a purged note goes with it (M-02).
       this.wikiForgetSources(purged, Date.now());
+      this.memForgetSources(purged);
     });
     return n;
+  }
+
+  // ---- Composite single-RPC bundles (slash cross-DO fan-out by 4x-15x) ----
+
+  /** Replaces 4 parallel DO RPCs per brain in `seeBrains`. */
+  brainSeeBundle(now: number) {
+    return {
+      pages: this.wikiPages(),
+      config: this.brainConfig(),
+      meta: this.wikiMeta(),
+      health: this.wikiHealth(now),
+    };
+  }
+
+  /** Replaces 10 parallel DO RPCs per brain in `/v1/brains/showcase`. */
+  brainShowcaseBundle(humanIds: string[], now: number, since: number) {
+    return {
+      role: humanIds.length ? this.brainRoleOf(humanIds) : null,
+      pages: this.wikiPages(),
+      config: this.brainConfig(),
+      meta: this.wikiMeta(),
+      health: this.wikiHealth(now),
+      members: this.brainMembers(),
+      memStats: this.memStats(),
+      conflicts: this.memConflicts(16),
+      gaps: this.gapList("open", 30),
+      changes: this.brainChangesSince(since, 20),
+    };
+  }
+
+  /** Replaces 3 parallel DO RPCs per brain in `buildProfileSnapshot`. */
+  brainProfileBundle(canDecide: boolean) {
+    return {
+      facts: this.wikiFacts({ validOnly: true, limit: 300 }),
+      pending: canDecide ? this.pending(100) : [],
+      gaps: this.gapList("open", 30),
+    };
+  }
+
+  /** Replaces 3 parallel DO RPCs per brain in `resolveExcomBriefFromSnap`. */
+  brainExcomMemBundle() {
+    return {
+      stats: this.memStats(),
+      conflicts: this.memConflicts(16),
+      timeline: this.memTimeline(60),
+    };
+  }
+
+  /** Replaces 2 parallel DO RPCs per brain in `/v1/graph`. */
+  brainGraphBundle(memCap: number, includeHistory: boolean, includeConflicts: boolean) {
+    return {
+      graph: this.memGraphSummary(memCap, includeHistory),
+      conflicts: includeConflicts ? this.memConflicts(16) : [],
+    };
+  }
+
+  /** Replaces 2 parallel DO RPCs per brain in `/v1/brains/changes`. */
+  brainChangesBundle(since: number, limit: number) {
+    return {
+      rows: this.brainRecentChangesWithContext(since, limit),
+      pages: this.wikiPages(),
+    };
+  }
+
+  /**
+   * Dev-only single-RPC idempotent seed for Living Memory, Directives, Mental Models,
+   * Open Knowledge Gaps, Pending Review Proposal, and Revision #2 Markdown diffs.
+   * Replaces ~15-25 sequential DO RPCs per brain with 1 single RPC.
+   */
+  async wikiSeedEnterprise(
+    spec: SeedMemorySpec,
+    nodeId: string,
+    plane: string,
+    now: number,
+  ): Promise<
+    | { refused: true }
+    | {
+        seeded: boolean;
+        memoriesCreated: number;
+        gapsCreated: number;
+        proposalsCreated: number;
+        revisionsCreated: number;
+      }
+  > {
+    if (this.env.ENVIRONMENT !== "dev") return { refused: true };
+    const DAY_MS = 86_400_000;
+    const isoOffset = (daysAgo: number) => new Date(now - daysAgo * DAY_MS).toISOString();
+    const GENERATED_TYPES = new Set(["decision_log", "commitments", "risk_register", "journal"]);
+
+    let seeded = false;
+    let memoriesCreated = 0;
+    let gapsCreated = 0;
+    let proposalsCreated = 0;
+    let revisionsCreated = 0;
+
+    const timeline = this.memTimeline(80);
+    const alreadySeeded = timeline.some((u) => u.tags.includes("seed") || u.meta.seeded === true);
+
+    if (!alreadySeeded) {
+      seeded = true;
+      for (const d of spec.directives) {
+        this.memRetain(
+          {
+            bankType: "directive",
+            text: d.text,
+            context: d.title,
+            occurredStart: isoOffset(30),
+            validAt: isoOffset(30),
+            sourceIds: [],
+            gateNodeId: nodeId,
+            authorId: "u_ceo",
+            tags: ["directive", "seed"],
+            confidence: 1.0,
+            meta: { title: d.title, seeded: true },
+          },
+          now - 30 * DAY_MS,
+        );
+        memoriesCreated++;
+      }
+
+      const keyToUnitId = new Map<string, string>();
+      for (const m of spec.memories) {
+        const ts = isoOffset(m.daysAgo);
+        const res = this.memRetain(
+          {
+            bankType: m.bankType,
+            text: m.text,
+            context: m.context,
+            occurredStart: ts,
+            validAt: ts,
+            sourceIds: [],
+            gateNodeId: nodeId,
+            authorId: "u_head_bid",
+            tags: [...(m.tags ?? []), "seed"],
+            resolveEntities: true,
+            confidence: m.confidence ?? 0.88,
+            causedByUnitId: m.causedByKey ? (keyToUnitId.get(m.causedByKey) ?? null) : null,
+            causalRelation: m.causedByKey ? "caused_by" : null,
+            autoSupersede: false,
+            meta: { ...(m.meta ?? {}), seeded: true },
+          },
+          now - m.daysAgo * DAY_MS,
+        );
+        if (m.key) keyToUnitId.set(m.key, res.unit.id);
+        memoriesCreated++;
+      }
+
+      for (const mm of spec.mentalModels) {
+        this.memRetain(
+          {
+            bankType: "mental_model",
+            text: mm.question,
+            context: mm.name,
+            occurredStart: isoOffset(1),
+            validAt: isoOffset(1),
+            sourceIds: [],
+            gateNodeId: nodeId,
+            authorId: "u_ceo",
+            tags: ["mental_model", "seed"],
+            confidence: 0.92,
+            meta: { name: mm.name, question: mm.question, seeded: true },
+          },
+          now - DAY_MS,
+        );
+        memoriesCreated++;
+      }
+
+      try {
+        this.memConsolidate(now);
+      } catch {
+        // consolidation best-effort during seed
+      }
+    }
+
+    const existingGaps = this.gapList("open", 5);
+    if (existingGaps.length === 0) {
+      for (const g of spec.gaps) {
+        for (let i = 0; i < g.asks; i++) {
+          this.gapRecord(g.question, now - (g.asks - i) * DAY_MS);
+        }
+        gapsCreated++;
+      }
+    }
+
+    if (spec.pendingProposal) {
+      const prop = spec.pendingProposal;
+      const existingPending = this.pending(20);
+      const existingPages = this.wikiPages();
+      const hasSeedProposal =
+        existingPending.some((p) => p.label === prop.title) ||
+        existingPages.some((p) => p.id === prop.pageId);
+      if (!hasSeedProposal) {
+        try {
+          const res = await this.wikiPropose(
+            {
+              kind: "wiki_ingest",
+              title: prop.title,
+              origin: "human",
+              rationale: prop.rationale,
+              findingKey: null,
+              sources: [],
+              facts: [],
+              invalidate: [],
+              confirm: [],
+              archive: [],
+              reingest: [],
+              pages: [
+                {
+                  pageId: prop.pageId,
+                  type: prop.pageType,
+                  title: prop.title,
+                  baseRevision: null,
+                  markdown: prop.markdown,
+                },
+              ],
+            },
+            "u_consultant",
+            now - 2 * DAY_MS,
+            { plane, autoAccept: false },
+          );
+          if (res.ok && res.created) proposalsCreated++;
+        } catch {
+          // proposal seed best-effort
+        }
+      }
+    }
+
+    if (spec.revisions?.length) {
+      const pages = this.wikiPages();
+      const eligible = pages
+        .filter(
+          (p) => p.status === "published" && p.origin === "seed" && !GENERATED_TYPES.has(p.type),
+        )
+        .sort((a, z) => a.id.localeCompare(z.id));
+      for (const rev of spec.revisions) {
+        const target = rev.pageId ? eligible.find((p) => p.id === rev.pageId) : eligible[0];
+        if (target?.revision !== 1) continue;
+        let nextMd = target.markdown;
+        if (rev.replace && nextMd.includes(rev.replace[0])) {
+          nextMd = nextMd.replace(rev.replace[0], rev.replace[1]);
+        }
+        nextMd = `${nextMd.trimEnd()}\n${rev.appendLines.join("\n")}\n`;
+        const out = this.wikiSeedRevision(target.id, nextMd, rev.actor, now - rev.daysAgo * DAY_MS);
+        if (out.updated) revisionsCreated++;
+      }
+    }
+
+    return { seeded, memoriesCreated, gapsCreated, proposalsCreated, revisionsCreated };
   }
 }

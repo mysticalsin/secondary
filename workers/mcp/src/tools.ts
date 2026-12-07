@@ -33,6 +33,18 @@ export const TOOL_NAMES = [
   "propose_page",
   "propose_change",
   "write_session_report",
+  "get_my_knowledge_profile",
+  "list_knowledge_gaps",
+  "list_external_mcp_sources",
+  "query_external_mcp",
+  "memory_overview",
+  "memory_recall",
+  "memory_recall_all",
+  "memory_reflect",
+  "memory_retain",
+  "memory_consolidate",
+  "excom_brief",
+  "excom_stress_test",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -56,6 +68,18 @@ export const TOOL_SCOPES: Record<ToolName, readonly [Scope, ...Scope[]]> = {
   propose_page: ["secondary.read", "secondary.contribute"],
   propose_change: ["secondary.read", "secondary.contribute"],
   write_session_report: ["secondary.read", "secondary.contribute"],
+  get_my_knowledge_profile: ["secondary.read"],
+  list_knowledge_gaps: ["secondary.read"],
+  list_external_mcp_sources: ["secondary.read"],
+  query_external_mcp: ["secondary.read"],
+  memory_overview: ["secondary.read"],
+  memory_recall: ["secondary.read"],
+  memory_recall_all: ["secondary.read"],
+  memory_reflect: ["secondary.read"],
+  memory_retain: ["secondary.read", "secondary.contribute"],
+  memory_consolidate: ["secondary.read", "secondary.contribute"],
+  excom_brief: ["secondary.read"],
+  excom_stress_test: ["secondary.read"],
 };
 
 const MAX_TEXT = 60_000;
@@ -547,6 +571,307 @@ export function buildServer({ env, caller }: ServerDeps): McpServer {
             ...(date ? { date } : {}),
           }),
           () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "get_my_knowledge_profile",
+    {
+      title: "Get my knowledge profile",
+      description:
+        "Inspect the signed-in user's inferred adaptive knowledge profile: primary & secondary domains (business, delivery, client, engineering, executive, governance, personal), affinity scores, top topics, open risks/commitments, and authorized MCP connectors.",
+      inputSchema: z.object({
+        lang: z.enum(["en", "fr"]).default("en"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("get_my_knowledge_profile"),
+    },
+    ({ lang }) =>
+      run("get_my_knowledge_profile", [], async (api) =>
+        fromApi(await api.get(`/v1/agent/profile?lang=${q(lang)}`), () => 1),
+      ),
+  );
+
+  server.registerTool(
+    "list_knowledge_gaps",
+    {
+      title: "List knowledge gaps in a brain",
+      description:
+        "List real unanswered questions and missing knowledge topics recorded for a brain the user can read.",
+      inputSchema: z.object({
+        brainId,
+        status: z.enum(["open", "all"]).default("open"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("list_knowledge_gaps"),
+    },
+    ({ brainId: id, status }) =>
+      run("list_knowledge_gaps", [id], async (api) =>
+        fromApi(await api.get(`/v1/brains/${q(id)}/gaps?status=${q(status)}`), len("gaps")),
+      ),
+  );
+
+  server.registerTool(
+    "list_external_mcp_sources",
+    {
+      title: "List authorized external MCP sources",
+      description:
+        "List connected external MCP servers the signed-in user is authorized to query, including their connectionId, scope, health status, and discovered read-allowed tools (never credentials).",
+      inputSchema: noInput,
+      annotations: read,
+      scopeChallenge: challenge("list_external_mcp_sources"),
+    },
+    () =>
+      run("list_external_mcp_sources", [], async (api) =>
+        fromApi(await api.get("/v1/mcp-hub/connections"), len("connections")),
+      ),
+  );
+
+  const mcpConnId = z
+    .string()
+    .regex(/^mcp_[a-f0-9]{12}$/, "a connection id from list_external_mcp_sources");
+  server.registerTool(
+    "query_external_mcp",
+    {
+      title: "Query an authorized external MCP source",
+      description:
+        "Invoke an authorized read-only tool on a connected external MCP server on the user's behalf. Read only: never writes to brains and respects per-tool deny policies and kill switches.",
+      inputSchema: z.object({
+        connectionId: mcpConnId,
+        tool: z
+          .string()
+          .trim()
+          .min(1)
+          .max(128)
+          .describe("Tool name from list_external_mcp_sources"),
+        arguments: z.record(z.string(), z.unknown()).optional(),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("query_external_mcp"),
+    },
+    ({ connectionId, tool, arguments: toolArgs }) =>
+      run("query_external_mcp", [connectionId], async (api) =>
+        fromApi(
+          await api.post(`/v1/mcp-hub/connections/${q(connectionId)}/invoke`, {
+            kind: "tool",
+            tool,
+            arguments: toolArgs ?? {},
+          }),
+          () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "memory_overview",
+    {
+      title: "Brain memory overview",
+      description:
+        "Inspect a brain's 4-layer Hybrid Hindsight memory (Mental Models, Observations, World/Experience memories, Directives, and canonical Entities) filtered by the signed-in user's permissions.",
+      inputSchema: z.object({ brain: wikiWs.describe("Brain id (or me)") }),
+      annotations: read,
+      scopeChallenge: challenge("memory_overview"),
+    },
+    ({ brain }) =>
+      run("memory_overview", [brain], async (api) =>
+        fromApi(await api.get(`/v1/brains/${q(brain)}/memory`), (d) => {
+          const obj = d as Json | null;
+          return Array.isArray(obj?.memories) ? obj.memories.length : 1;
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "memory_recall",
+    {
+      title: "Recall from brain memory (4-way TEMPR)",
+      description:
+        "Run 4-way TEMPR hybrid retrieval (semantic + BM25 + entity/causal graph + temporal window) with optional bi-temporal point-in-time asOf query over an admitted brain.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Brain id (or me)"),
+        query: z.string().trim().min(1).max(300).describe("Recall query"),
+        asOf: z
+          .string()
+          .max(40)
+          .optional()
+          .describe("Optional ISO date (YYYY-MM-DD) for bi-temporal point-in-time recall"),
+        limit: z.number().int().min(1).max(20).optional(),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("memory_recall"),
+    },
+    ({ brain, query: qText, asOf, limit }) =>
+      run("memory_recall", [brain], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/memory/recall`, {
+            query: qText,
+            ...(asOf ? { asOf } : {}),
+            ...(limit ? { limit } : {}),
+          }),
+          len("results"),
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "memory_reflect",
+    {
+      title: "Reflect over brain memory",
+      description:
+        "Synthesize a disposition-aware reflection over a brain's standing Mental Models, consolidated Observations, Directives, and TEMPR recall hits.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Brain id (or me)"),
+        query: z.string().trim().min(1).max(300).describe("Question to reflect on"),
+        asOf: z.string().max(40).optional(),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("memory_reflect"),
+    },
+    ({ brain, query: qText, asOf }) =>
+      run("memory_reflect", [brain], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/memory/reflect`, {
+            query: qText,
+            ...(asOf ? { asOf } : {}),
+          }),
+          () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "memory_retain",
+    {
+      title: "Retain a governed memory",
+      description:
+        "Retain a world fact or experience into a brain's Hybrid Memory (protected by Memory Defense, R-110/R-111 redaction, contradiction detection, and governance rules). Ask the user before retaining.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Brain id (or me)"),
+        content: z.string().trim().min(3).max(4000).describe("Fact or experience to retain"),
+        type: z.enum(["world", "experience"]).default("world"),
+        context: z.string().max(300).optional(),
+        autoSupersede: z.boolean().optional(),
+      }),
+      annotations: draft,
+      scopeChallenge: challenge("memory_retain"),
+    },
+    ({ brain, content, type, context, autoSupersede }) =>
+      run("memory_retain", [brain], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/memory/retain`, {
+            content,
+            type,
+            ...(context ? { context } : {}),
+            ...(autoSupersede ? { autoSupersede: true } : {}),
+          }),
+          () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "memory_consolidate",
+    {
+      title: "Consolidate brain memory",
+      description:
+        "Consolidate world and experience units into entity-centric Observations and refresh standing Mental Models.",
+      inputSchema: z.object({ brain: wikiWs.describe("Brain id (or me)") }),
+      annotations: draft,
+      scopeChallenge: challenge("memory_consolidate"),
+    },
+    ({ brain }) =>
+      run("memory_consolidate", [brain], async (api) =>
+        fromApi(await api.post(`/v1/brains/${q(brain)}/memory/consolidate`, {}), () => 1),
+      ),
+  );
+
+  server.registerTool(
+    "memory_recall_all",
+    {
+      title: "Federated cross-brain memory recall",
+      description:
+        "Run 4-way TEMPR memory recall in parallel across all brains the user is admitted to read (strictly RBAC, NDA, and source-ACL filtered), with optional bi-temporal asOf point-in-time query.",
+      inputSchema: z.object({
+        query: z.string().trim().min(1).max(500).describe("Search query across admitted brains"),
+        brains: z.array(wikiWs).max(12).optional().describe("Optional subset of brain ids"),
+        asOf: z.string().trim().max(40).optional().describe("Optional ISO point-in-time asOf"),
+        limit: z.number().int().min(1).max(30).optional(),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("memory_recall_all"),
+    },
+    ({ query, brains, asOf, limit }) =>
+      run("memory_recall_all", brains ?? [], async (api) =>
+        fromApi(
+          await api.post("/v1/memory/recall", {
+            query,
+            ...(brains?.length ? { brains } : {}),
+            ...(asOf ? { asOf } : {}),
+            ...(limit ? { limit } : {}),
+          }),
+          len("results"),
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "excom_brief",
+    {
+      title: "ExCom decision brief",
+      description:
+        "Retrieve an Executive Committee (ExCom) decision intelligence brief strictly scoped to the user's admitted brains: BLUF portfolio health, exposure radar, unresolved truth conflicts, strategic risks, decision ledger with drift watch, and blind spots. Strictly scores brains and operations, never individual people.",
+      inputSchema: z.object({
+        focus: z
+          .enum(["all", "risks", "conflicts", "decisions"])
+          .optional()
+          .describe("Optional section focus"),
+        limit: z.number().int().min(1).max(12).optional().describe("Max items per section"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("excom_brief"),
+    },
+    ({ focus, limit }) =>
+      run("excom_brief", [], async (api) => {
+        const qs = new URLSearchParams();
+        if (focus) qs.set("focus", focus);
+        if (limit !== undefined) qs.set("limit", String(limit));
+        const suffix = qs.toString();
+        return fromApi(
+          await api.get(`/v1/agent/data/excom-brief${suffix ? `?${suffix}` : ""}`),
+          len("exposureRadar"),
+        );
+      }),
+  );
+
+  server.registerTool(
+    "excom_stress_test",
+    {
+      title: "Stress-test an ExCom decision",
+      description:
+        "Run a read-only pre-mortem readiness check on a proposed executive decision across admitted brains: detects active contradicting memories, surfaces corroborating TEMPR evidence, checks standing directives, open risks, and unanswered blind spots, and returns an explainable verdict (ready, caution, or needs_alignment).",
+      inputSchema: z.object({
+        proposal: z
+          .string()
+          .trim()
+          .min(8)
+          .max(1500)
+          .describe("The proposed executive decision or strategic action to stress-test"),
+        brainIds: z.array(wikiWs).max(10).optional().describe("Optional subset of brain ids"),
+        asOf: z.string().trim().max(40).optional().describe("Optional ISO point-in-time asOf"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("excom_stress_test"),
+    },
+    ({ proposal, brainIds, asOf }) =>
+      run("excom_stress_test", brainIds ?? [], async (api) =>
+        fromApi(
+          await api.post("/v1/agent/excom/stress-test", {
+            proposal,
+            ...(brainIds?.length ? { brainIds } : {}),
+            ...(asOf ? { asOf } : {}),
+          }),
+          len("conflicts"),
         ),
       ),
   );

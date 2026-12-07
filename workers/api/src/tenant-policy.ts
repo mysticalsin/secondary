@@ -4,6 +4,13 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { ROLE_ORDER, ROLES, type ScopeType } from "@secondary/policy";
+import {
+  type CustomOrgNode,
+  ENTERPRISE_TABLES,
+  EnterpriseStore,
+  type GovRule,
+  type RuleEvalInput,
+} from "./admin/enterprise-store.ts";
 import { GOV_METHODS, GovStore } from "./admin/store.ts";
 import {
   type EntraSubject,
@@ -12,6 +19,14 @@ import {
   principalIdFor,
   type UserChange,
 } from "./auth/identity-store.ts";
+import {
+  type ApiTokenRow,
+  type ApiTokenScope,
+  ApiTokenStore,
+  type VerifiedApiToken,
+} from "./auth/token-store.ts";
+import { MCP_HUB_TABLES, McpHubStore } from "./mcp-hub/store.ts";
+import type { McpCallLogRow, McpConnectionRecord, McpSyncRecipe } from "./mcp-hub/types.ts";
 import { exportTables, replaceTables, type Snapshot } from "./ops-snapshot.ts";
 import { SecurityJournal } from "./security-journal.ts";
 import { allOn, isSwitchName, SWITCHES, type SwitchName, type SwitchState } from "./switches.ts";
@@ -53,6 +68,8 @@ export type Session = {
   active: boolean;
   /** Changes whenever a role is edited. The API refetches the role table only when it moves. */
   rolesVersion: number;
+  /** Dynamically created enterprise departments, circles, and accounts. */
+  customNodes: CustomOrgNode[];
 };
 
 const WINDOW_MS = 60_000;
@@ -85,6 +102,8 @@ const SNAPSHOT_TABLES = [
   "gov_notifications",
   "pilot_cohorts",
   "open_brains",
+  ...MCP_HUB_TABLES,
+  ...ENTERPRISE_TABLES,
 ] as const;
 
 /** Features a pilot cohort can switch on. A key no cohort mentions is on for everyone. */
@@ -116,6 +135,9 @@ export class TenantPolicy extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly identity: IdentityStore;
   private readonly journal: SecurityJournal;
+  private readonly mcpHub: McpHubStore;
+  private readonly enterprise: EnterpriseStore;
+  private readonly tokens: ApiTokenStore;
   private govStore!: GovStore;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -123,6 +145,9 @@ export class TenantPolicy extends DurableObject<Env> {
     this.sql = ctx.storage.sql;
     this.journal = new SecurityJournal(this.sql);
     this.identity = new IdentityStore(this.sql, ctx.storage, () => this.bump(), this.journal);
+    this.mcpHub = new McpHubStore(this.sql);
+    this.enterprise = new EnterpriseStore(this.sql);
+    this.tokens = new ApiTokenStore(this.sql);
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`
         CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -168,6 +193,9 @@ export class TenantPolicy extends DurableObject<Env> {
       `);
       this.journal.init();
       this.identity.init();
+      this.mcpHub.init();
+      this.enterprise.init();
+      this.tokens.init();
       // Governance console state (roles as data, changes, elevations, requests, inbox).
       this.govStore = new GovStore(
         {
@@ -303,6 +331,62 @@ export class TenantPolicy extends DurableObject<Env> {
   }
 
   /**
+   * Idempotently provision a newly signed-in user from runtime BOOTSTRAP_GRANTS when they do not
+   * yet hold any stored role assignments. Never overwrites manual admin role edits.
+   */
+  async ensurePrincipalGrant(
+    rawEmail: string,
+    roleIds: string[],
+    memberships: Membership[],
+  ): Promise<boolean> {
+    const email = rawEmail.trim().toLowerCase();
+    if (!email || !roleIds.length) return false;
+    const validRoles = roleIds.filter((r) => Object.hasOwn(ROLES, r));
+    if (!validRoles.length) return false;
+    const existing = this.sql.exec("SELECT id FROM principals WHERE email = ?", email).toArray()[0];
+    const id = (existing?.id as string | undefined) ?? (await principalIdFor(email));
+    let changed = false;
+    this.ctx.storage.transactionSync(() => {
+      if (!existing) {
+        this.sql.exec("INSERT OR IGNORE INTO principals (id, email) VALUES (?, ?)", id, email);
+      }
+      const hasRoles =
+        this.sql.exec("SELECT 1 FROM role_assignments WHERE principal_id = ? LIMIT 1", id).toArray()
+          .length > 0;
+      if (hasRoles) return;
+      for (const r of validRoles) {
+        this.sql.exec(
+          "INSERT OR IGNORE INTO role_assignments (principal_id, role_id) VALUES (?, ?)",
+          id,
+          r,
+        );
+      }
+      for (const m of memberships) {
+        this.sql.exec(
+          "INSERT OR IGNORE INTO memberships (principal_id, scope_type, scope_id) VALUES (?, ?, ?)",
+          id,
+          m.scope_type,
+          m.scope_id,
+        );
+      }
+      const cfgRow = this.sql.exec("SELECT v FROM config WHERE k = 'tenant'").toArray()[0];
+      if (cfgRow) {
+        const cfg = JSON.parse(cfgRow.v as string) as TenantConfig;
+        if (!cfg.personalOwners.includes(id)) {
+          cfg.personalOwners = [...cfg.personalOwners, id];
+          this.sql.exec(
+            "INSERT INTO config (k, v) VALUES ('tenant', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            JSON.stringify(cfg),
+          );
+        }
+      }
+      changed = true;
+    });
+    if (changed) this.bump();
+    return changed;
+  }
+
+  /**
    * Resolve the caller for one request: identity, roles, grants, elevation and the request counter.
    * `actAs` (dev personas only, decided by the API) replaces stored roles and memberships.
    */
@@ -400,6 +484,7 @@ export class TenantPolicy extends DurableObject<Env> {
       switches: this.switchState(),
       active: !hijack && this.identity.isEmailActive(email, input.managed === true),
       rolesVersion: this.govStore.rolesVersion(),
+      customNodes: this.enterprise.listOrgNodes(),
     };
   }
 
@@ -937,6 +1022,8 @@ export class TenantPolicy extends DurableObject<Env> {
         );
       this.sql.exec("DELETE FROM pending_ops WHERE requested_by = ?", principalId);
       this.sql.exec("DELETE FROM agent_grants WHERE principal_id = ?", principalId);
+      this.tokens.erasePrincipal(principalId, erasedEmail);
+      this.mcpHub.erasePrincipal(principalId, "erased");
       if (erasedEmail) this.pilotForget(erasedEmail);
       this.journal.forget(principalId);
     });
@@ -1082,5 +1169,154 @@ export class TenantPolicy extends DurableObject<Env> {
   }
   scimGroupDelete(id: string) {
     return this.identity.scimGroupDelete(id);
+  }
+
+  // ---- universal external MCP connector hub (see mcp-hub/store.ts) ----
+
+  mcpList(): McpConnectionRecord[] {
+    return this.mcpHub.list();
+  }
+  mcpGet(id: string): McpConnectionRecord | null {
+    return this.mcpHub.get(id);
+  }
+  mcpCreate(record: McpConnectionRecord) {
+    return this.mcpHub.create(record);
+  }
+  mcpUpdate(record: McpConnectionRecord): boolean {
+    return this.mcpHub.update(record);
+  }
+  mcpRemove(id: string): boolean {
+    return this.mcpHub.remove(id);
+  }
+  mcpListRecipes(connectionId?: string): McpSyncRecipe[] {
+    return this.mcpHub.listRecipes(connectionId);
+  }
+  mcpGetRecipe(id: string): McpSyncRecipe | null {
+    return this.mcpHub.getRecipe(id);
+  }
+  mcpSaveRecipe(recipe: McpSyncRecipe) {
+    return this.mcpHub.saveRecipe(recipe);
+  }
+  mcpDeleteRecipe(id: string): boolean {
+    return this.mcpHub.deleteRecipe(id);
+  }
+  mcpLogCall(entry: Omit<McpCallLogRow, "id">): void {
+    this.mcpHub.logCall(entry);
+  }
+  mcpLogs(connectionIds: readonly string[], limit = 100): McpCallLogRow[] {
+    return this.mcpHub.listLogs(connectionIds, limit);
+  }
+
+  // ---- enterprise governance rules & dynamic workspaces (see admin/enterprise-store.ts) ----
+
+  entListRules(): GovRule[] {
+    return this.enterprise.listRules();
+  }
+  entGetRule(id: string): GovRule | null {
+    return this.enterprise.getRule(id);
+  }
+  entSaveRule(rule: GovRule) {
+    return this.enterprise.saveRule(rule);
+  }
+  entDeleteRule(id: string): boolean {
+    return this.enterprise.deleteRule(id);
+  }
+  entEvalRule(input: RuleEvalInput) {
+    return this.enterprise.evalRule(input);
+  }
+  entListOrgNodes(): CustomOrgNode[] {
+    return this.enterprise.listOrgNodes();
+  }
+  entGetOrgNode(id: string): CustomOrgNode | null {
+    return this.enterprise.getOrgNode(id);
+  }
+  entSaveOrgNode(node: CustomOrgNode) {
+    const res = this.enterprise.saveOrgNode(node);
+    if (res.ok) this.bump();
+    return res;
+  }
+  entArchiveOrgNode(id: string, now: number): boolean {
+    const ok = this.enterprise.archiveOrgNode(id, now);
+    if (ok) this.bump();
+    return ok;
+  }
+  /** Initialize a fresh non-seeded enterprise tenant with its first Platform Admin. */
+  entBootstrapTenant(
+    config: TenantConfig,
+    admin: { id: string; email: string },
+    now: number,
+  ): { ok: true } | { ok: false; code: "already_initialized" } {
+    if (this.getConfig()) return { ok: false, code: "already_initialized" };
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "INSERT INTO config (k, v) VALUES ('tenant', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        JSON.stringify(config),
+      );
+      this.sql.exec(
+        "INSERT INTO config (k, v) VALUES ('seeded_at', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        String(now),
+      );
+      this.sql.exec(
+        "INSERT OR IGNORE INTO principals (id, email) VALUES (?, ?)",
+        admin.id,
+        admin.email.toLowerCase(),
+      );
+      this.sql.exec(
+        "INSERT OR IGNORE INTO role_assignments (principal_id, role_id) VALUES (?, 'platform_admin')",
+        admin.id,
+      );
+    });
+    this.bump();
+    return { ok: true };
+  }
+  /** Count active inbound MCP grants across the tenant (metadata only, for Operate telemetry). */
+  agentGrantSummary(): { active: number; revoked: number; totalCalls: number } {
+    const r = this.sql
+      .exec(
+        `SELECT
+          SUM(CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END) AS active,
+          SUM(CASE WHEN revoked_at IS NOT NULL THEN 1 ELSE 0 END) AS revoked,
+          COALESCE(SUM(calls), 0) AS calls
+         FROM agent_grants`,
+      )
+      .one();
+    return {
+      active: Number(r.active ?? 0),
+      revoked: Number(r.revoked ?? 0),
+      totalCalls: Number(r.calls ?? 0),
+    };
+  }
+
+  // ---- scoped Personal Access Tokens for CLI & local stdio MCP bridges (see auth/token-store.ts) ----
+
+  tokenList(principalId: string): ApiTokenRow[] {
+    return this.tokens.list(principalId);
+  }
+  tokenCreate(input: {
+    id: string;
+    principalId: string;
+    email: string;
+    persona: string | null;
+    label: string;
+    hint: string;
+    tokenHash: string;
+    scopes: ApiTokenScope[];
+    now: number;
+    expiresAt: number;
+  }) {
+    return this.tokens.create(input);
+  }
+  tokenVerify(tokenHash: string, now: number): VerifiedApiToken | null {
+    return this.tokens.verify(tokenHash, now);
+  }
+  tokenRevoke(principalId: string, id: string, now: number): boolean {
+    const ok = this.tokens.revoke(principalId, id, now);
+    if (ok) this.bump();
+    return ok;
+  }
+  tokenRevokeAll(principalId: string, now: number): number {
+    const n = this.tokens.revokeAll(principalId, now);
+    if (n > 0) this.bump();
+    return n;
   }
 }

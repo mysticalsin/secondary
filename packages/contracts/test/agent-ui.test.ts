@@ -9,6 +9,7 @@ import {
   COMPONENT_NAMES,
   LIMITS,
   lineOk,
+  lockTree,
   newViewStream,
   planProgram,
   TurnRequest,
@@ -376,5 +377,243 @@ describe("the Worker must start", () => {
       uuid.mockRestore();
       rnd.mockRestore();
     }
+  });
+});
+
+describe("enterprise adaptive GenUI components & planner", () => {
+  it("parses and validates all 10 adaptive enterprise components", async () => {
+    const prog = [
+      "root = Stack([strip, g1, g2, g3])",
+      'strip = StatusStrip("business")',
+      "g1 = Grid([fb, cf, rq], 3)",
+      'fb = FactBoard("risks", "c_bid", 8)',
+      'cf = CollectionFeed("opportunity", "c_bid", 6)',
+      'rq = ReviewQueue("c_bid", 5)',
+      "g2 = Grid([kg, mf, rc], 3)",
+      'kg = KnowledgeGaps("c_bid", 6)',
+      'mf = McpFeed("mcp_aabbccddeeff", "list_deals", 5)',
+      'rc = RadarChart("c_bid", "core")',
+      "g3 = Grid([aq, tc, hm], 3)",
+      'aq = ActionQueue("business", 6)',
+      'tc = TopicCloud("c_bid", 16)',
+      'hm = HealthMatrix("executive", 10)',
+    ].join("\n");
+    const v = viewOfProgram(prog);
+    expect(v.dropped).toBe(0);
+    expect(v.rejected).toBe(0);
+    expect(types(v.root)).toEqual(
+      expect.arrayContaining([
+        "StatusStrip",
+        "FactBoard",
+        "CollectionFeed",
+        "ReviewQueue",
+        "KnowledgeGaps",
+        "McpFeed",
+        "RadarChart",
+        "ActionQueue",
+        "TopicCloud",
+        "HealthMatrix",
+      ]),
+    );
+  });
+
+  it("rejects malformed McpFeed connection ids, unknown fact categories, unknown collections, and bad ActionQueue/HealthMatrix scopes", () => {
+    expect(lineOk('m = McpFeed("not-valid-id")')).toBe(false);
+    expect(lineOk('m = McpFeed("mcp_aabbccddeeff")')).toBe(true);
+    expect(lineOk('f = FactBoard("secrets", "c_bid", 5)')).toBe(false);
+    expect(lineOk('c = CollectionFeed("payroll", "c_bid", 5)')).toBe(false);
+    expect(lineOk('r = RadarChart("c_bid", "core")')).toBe(true);
+    expect(lineOk('r = RadarChart("../evil")')).toBe(false);
+    expect(lineOk('a = ActionQueue("delivery", 6)')).toBe(true);
+    expect(lineOk('a = ActionQueue("../evil", 6)')).toBe(false);
+    expect(lineOk('h = HealthMatrix("engineering", 10)')).toBe(true);
+    expect(lineOk('h = HealthMatrix("executive", 99)')).toBe(false);
+    expect(lineOk('t = TopicCloud("c_bid", 20)')).toBe(true);
+    expect(lineOk('t = TopicCloud("../evil", 10)')).toBe(false);
+  });
+
+  it("lockTree locks unauthorized McpFeed, compareBrain RadarChart, and brain-scoped StatusStrip/ActionQueue/HealthMatrix/TopicCloud", async () => {
+    const { lockTree } = await import("../src/agent-ui/index.ts");
+    const prog = [
+      "root = Stack([s, c1, c2, c3, c4, c5, c6])",
+      's = StatusStrip("a_secret")',
+      'c1 = InsightCard("CRM", [m1])',
+      'm1 = McpFeed("mcp_112233445566")',
+      'c2 = InsightCard("Radar", [r1])',
+      'r1 = RadarChart("c_bid", "a_secret")',
+      'c3 = InsightCard("Allowed", [f1])',
+      'f1 = FactBoard("risks", "c_bid", 5)',
+      'c4 = InsightCard("Actions", [aq1])',
+      'aq1 = ActionQueue("a_secret", 5)',
+      'c5 = InsightCard("Matrix", [hm1])',
+      'hm1 = HealthMatrix("a_secret", 5)',
+      'c6 = InsightCard("Topics", [tc1])',
+      'tc1 = TopicCloud("a_secret", 10)',
+    ].join("\n");
+    const v = viewOfProgram(prog);
+    const locked = lockTree(
+      v.root,
+      (b) => b === "c_bid",
+      (m) => m === "mcp_aabbccddeeff",
+    );
+    expect(locked.locked).toBe(6);
+    const out = JSON.stringify(locked.tree);
+    expect(out).not.toContain("a_secret");
+    expect(out).not.toContain("mcp_112233445566");
+    expect(out).toContain("c_bid");
+  });
+
+  it("planAdaptiveHome generates valid, domain-tailored GenUI across all 7 lenses and hybrid auto synthesis in EN and FR", async () => {
+    const { planAdaptiveHome } = await import("../src/agent-ui/index.ts");
+    const profile = {
+      primaryDomain: "business" as const,
+      secondaryDomain: "delivery" as const,
+      hybrid: true,
+      affinities: {
+        business: 94,
+        delivery: 81,
+        client: 72,
+        engineering: 58,
+        executive: 55,
+        governance: 40,
+        personal: 50,
+      },
+      reasons: ["Bid & account focus"],
+      roleLabels: ["head_bid"],
+      brainCount: 5,
+      totalPages: 48,
+      avgHealth: 82,
+      pendingReviews: 2,
+      openRisks: 3,
+      openCommitments: 4,
+      recentDecisions: 2,
+      openGaps: 2,
+      collectionCounts: { bid: 12, opportunity: 9, project: 6, method: 4, client: 5 },
+      topTopics: [{ topic: "pricing", count: 6, brains: ["c_bid"] }],
+      primaryBrains: {
+        business: "c_bid",
+        delivery: "c_delivery",
+        client: "a_acme",
+        engineering: "c_delivery",
+        executive: "core",
+        governance: "c_bid",
+        personal: "me",
+      },
+      mcpConnections: [
+        {
+          id: "mcp_aabbccddeeff",
+          name: "Salesforce CRM",
+          scope: "brain" as const,
+          status: "ok" as const,
+          toolCount: 4,
+        },
+      ],
+      suggestedPrompts: ["Show pipeline"],
+    };
+
+    const allBrains = [
+      { id: "me", name: "Personal", type: "personal" },
+      { id: "c_bid", name: "Bid & Pre-sales", type: "team" },
+      { id: "c_delivery", name: "Delivery", type: "team" },
+      { id: "a_acme", name: "Acme Account", type: "account" },
+      { id: "core", name: "Company Global", type: "global" },
+    ];
+
+    for (const lang of ["en", "fr"] as const) {
+      // Dynamic Hybrid Synthesis in auto mode
+      const hybridPlan = planAdaptiveHome({ profile, brains: allBrains, lens: "auto", lang });
+      expect(hybridPlan.activeLens).toBe("business");
+      expect(hybridPlan.secondaryLens).toBe("delivery");
+      expect(hybridPlan.hybrid).toBe(true);
+      const hybridParsed = viewOfProgram(hybridPlan.program);
+      expect(hybridParsed.dropped).toBe(0);
+      expect(hybridParsed.rejected).toBe(0);
+      expect(types(hybridParsed.root)).toEqual(
+        expect.arrayContaining([
+          "StatusStrip",
+          "CollectionFeed",
+          "FactBoard",
+          "ActionQueue",
+          "HealthMatrix",
+          "TopicCloud",
+          "McpFeed",
+        ]),
+      );
+
+      for (const lens of [
+        "business",
+        "delivery",
+        "client",
+        "engineering",
+        "executive",
+        "governance",
+        "personal",
+      ] as const) {
+        const plan = planAdaptiveHome({ profile, brains: allBrains, lens, lang });
+        expect(plan.activeLens).toBe(lens);
+        expect(plan.hybrid).toBe(false);
+        expect(plan.title.length).toBeGreaterThan(2);
+        const parsed = viewOfProgram(plan.program);
+        expect(parsed.dropped, `${lang}:${lens}`).toBe(0);
+        expect(parsed.rejected, `${lang}:${lens}`).toBe(0);
+        const compTypes = types(parsed.root);
+        expect(compTypes).toContain("StatusStrip");
+        expect(compTypes).toContain("ActionQueue");
+        if (lens === "business") {
+          expect(compTypes).toContain("CollectionFeed");
+          expect(compTypes).toContain("McpFeed");
+          expect(compTypes).toContain("TopicCloud");
+        }
+        if (lens === "delivery") {
+          expect(compTypes).toContain("FactBoard");
+          expect(compTypes).toContain("KnowledgeGaps");
+          expect(compTypes).toContain("HealthMatrix");
+        }
+        if (lens === "client") {
+          expect(compTypes).toContain("CollectionFeed");
+          expect(compTypes).toContain("TopicCloud");
+        }
+        if (lens === "engineering") {
+          expect(compTypes).toContain("CollectionFeed");
+          expect(compTypes).toContain("TopicCloud");
+          expect(compTypes).toContain("HealthMatrix");
+        }
+        if (lens === "executive") {
+          expect(compTypes).toContain("ExcomBrief");
+          expect(compTypes).toContain("RadarChart");
+          expect(compTypes).toContain("HealthMatrix");
+        }
+        if (lens === "governance") {
+          expect(compTypes).toContain("ReviewQueue");
+          expect(compTypes).toContain("HealthMatrix");
+        }
+      }
+    }
+  });
+
+  it("lockTree fails closed on McpFeed when canUseMcp is omitted", () => {
+    const program = [
+      "root = Stack([s, c1])",
+      's = StatusStrip("all")',
+      'c1 = InsightCard("CRM", [m])',
+      'm = McpFeed("mcp_0123456789ab")',
+    ].join("\n");
+    const parsed = viewOfProgram(program);
+    expect(parsed.dropped).toBe(0);
+    expect(parsed.rejected).toBe(0);
+    // Without canUseMcp, McpFeed card MUST become Locked (never fail open!)
+    const lockedDefault = lockTree(parsed.root, () => true);
+    expect(lockedDefault.locked).toBe(1);
+    expect(types(lockedDefault.tree)).toContain("Locked");
+    expect(types(lockedDefault.tree)).not.toContain("McpFeed");
+
+    // With explicit authorization, McpFeed passes
+    const allowed = lockTree(
+      parsed.root,
+      () => true,
+      (cid) => cid === "mcp_0123456789ab",
+    );
+    expect(allowed.locked).toBe(0);
+    expect(types(allowed.tree)).toContain("McpFeed");
   });
 });

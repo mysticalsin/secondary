@@ -8,6 +8,7 @@ import {
   type Publication,
 } from "@secondary/policy";
 import { govClient } from "../admin/client.ts";
+import { mapBatchedSettled } from "../lib/batch.ts";
 import { tenantStub } from "../stubs.ts";
 import { type C, sess } from "../ux/util.ts";
 import { lineReadable, pageVisible, type Readable, readableMany } from "../wiki/routes.ts";
@@ -64,20 +65,25 @@ export interface BrainCard {
   lastActivityAt: string | null;
 }
 
-/** Everything a card and a home need from one brain, read once and filtered for this caller. */
+/** Everything a card and a home need from one brain, read in 1 composite DO RPC per brain and filtered for this caller. */
 export async function seeBrains(c: C, brains: Brain[]): Promise<Seen[]> {
   const s = sess(c);
-  const raw = await Promise.all(
-    brains.map(async (b) => {
-      const [pages, config, meta, h] = await Promise.all([
-        b.stub.wikiPages(),
-        b.stub.brainConfig(),
-        b.stub.wikiMeta(),
-        b.stub.wikiHealth(s.ctx.now),
-      ]);
-      return { b, pages, config, meta, h };
-    }),
+  const settled = await mapBatchedSettled(
+    brains,
+    10,
+    async (b) => {
+      const bundle = await b.stub.brainSeeBundle(s.ctx.now);
+      return {
+        b,
+        pages: bundle.pages,
+        config: bundle.config,
+        meta: bundle.meta,
+        h: bundle.health,
+      };
+    },
+    "see_brains",
   );
+  const raw = settled.filter((x): x is NonNullable<typeof x> => x !== null);
   const oks = await readableMany(
     c,
     raw.map((r) => ({

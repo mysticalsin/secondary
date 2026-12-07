@@ -208,9 +208,200 @@ function route(method: string, path: string, query: URLSearchParams): Response {
           },
         ],
       });
+    if (path === "/v1/agent/profile")
+      return j({
+        primaryDomain: "business",
+        secondaryDomain: "client",
+        hybrid: true,
+        affinities: {
+          business: 82,
+          delivery: 60,
+          client: 74,
+          engineering: 45,
+          executive: 30,
+          governance: 25,
+          personal: 50,
+        },
+        counts: { brains: 4, pages: 24, pendingReviews: 2, knowledgeGaps: 3 },
+      });
+    if (/^\/v1\/brains\/[^/]+\/gaps$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brainId: "c_bid",
+        gaps: [
+          { id: "gap1", question: "What is our EU AI Act clause?", asks: 3, status: "open" },
+          { id: "gap2", question: "Cloud landing zone SLA tier?", asks: 1, status: "open" },
+        ],
+      });
+    }
+    if (path === "/v1/mcp-hub/connections")
+      return j({
+        connections: [
+          {
+            id: "mcp_0123456789ab",
+            name: "Salesforce CRM MCP",
+            scope: "brain",
+            lastStatus: "ok",
+            discoveredTools: [{ name: "list_deals", description: "List active opportunities" }],
+          },
+        ],
+      });
+    if (/^\/v1\/brains\/[^/]+\/memory$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brainId: "c_bid",
+        stats: {
+          counts: { world: 4, experience: 2, observation: 2, mental_model: 1, directive: 1 },
+          entities: 5,
+          links: 7,
+          superseded: 0,
+        },
+        mentalModels: [{ id: "mm1", text: "Active bid risks", proofCount: 3 }],
+        observations: [{ id: "obs1", text: "Acme Corp prioritizes EU residency", proofCount: 2 }],
+        directives: [{ id: "dir1", text: "Always cite source IDs" }],
+        memories: [],
+        entities: [],
+      });
+    }
+    if (path === "/v1/agent/data/excom-brief")
+      return j({
+        focus: "all",
+        generatedAt: "2026-12-07T10:00:00.000Z",
+        kpis: {
+          portfolioHealth: 76,
+          brainsCount: 2,
+          exposedBrains: 1,
+          openRisks: 2,
+          truthConflicts: 1,
+          pendingReviews: 1,
+          knowledgeGaps: 2,
+          decisionsTracked: 1,
+          driftingDecisions: 0,
+          uncorroboratedClaims: 1,
+        },
+        exposureRadar: [
+          {
+            brainId: "c_bid",
+            brainName: "Bid & Pre-sales",
+            brainType: "team",
+            health: 71,
+            pages: 9,
+            risks: 2,
+            conflicts: 1,
+            gaps: 2,
+            pending: 1,
+            exposureScore: 46,
+            severity: "elevated",
+            reasons: ["1 truth conflict", "2 open risks"],
+          },
+        ],
+        truthConflicts: [],
+        strategicRisks: [],
+        openCommitments: [],
+        decisionLedger: [],
+        blindSpots: [],
+        guardrails: {
+          aiRestrictedBrains: 0,
+          ndaScopedBrains: 0,
+          activeDirectives: 1,
+          writableBrains: [{ id: "c_bid", name: "Bid & Pre-sales", type: "team" }],
+        },
+      });
     if (path === "/v1/review") return j({ candidates: [{ id: "cand1", title: "Pricing FAQ" }] });
   }
   if (method === "POST") {
+    if (path === "/v1/agent/excom/stress-test") {
+      return j({
+        proposal: "Move enterprise tier-1 SLA to 45 days",
+        verdict: "needs_alignment",
+        confidence: 34,
+        summary: "Hold ratification: 1 active contradiction detected across 2 admitted brains.",
+        supporting: [],
+        conflicts: [
+          {
+            brainId: "c_bid",
+            brainName: "Bid & Pre-sales",
+            unitId: "mem_1",
+            text: "Enterprise tier-1 SLA is 20 days",
+            bankType: "world",
+            reason: "numeric_value_change",
+            similarity: 0.72,
+            validAt: "2026-06-01T00:00:00.000Z",
+            proofCount: 2,
+          },
+        ],
+        risks: [],
+        directives: [],
+        blindSpots: [],
+        recommendedNextSteps: ["Reconcile 1 conflicting ground-truth memory before ratifying."],
+        brainsEvaluated: [{ id: "c_bid", name: "Bid & Pre-sales", type: "team" }],
+        latencyMs: 5,
+      });
+    }
+    if (path === "/v1/memory/recall") {
+      return j({
+        query: "EU residency",
+        brainsSearched: [
+          { id: "c_bid", name: "Bid & Pre-sales" },
+          { id: "me", name: "Personal Brain" },
+        ],
+        total: 1,
+        latencyMs: 6,
+        results: [
+          {
+            brainId: "c_bid",
+            brainName: "Bid & Pre-sales",
+            unit: { id: "mem_1", bankType: "world", text: "Acme requires EU residency" },
+          },
+        ],
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/memory\/recall$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brainId: "c_bid",
+        results: [{ unit: { id: "mem_1", bankType: "world", text: "Acme requires EU residency" } }],
+        armCounts: { semantic: 1, bm25: 1, graph: 0, temporal: 0, external: 0 },
+        tokensUsed: 24,
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/memory\/reflect$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brainId: "c_bid",
+        answer: "Based on standing mental models, Acme requires EU residency.",
+        basedOn: { mentalModels: 1, observations: 1, recalled: 1, directives: 1 },
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/memory\/retain$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j(
+        {
+          unit: { id: "mem_new", bankType: "world", text: "Retained fact" },
+          entities: ["Acme Corp"],
+          linksCreated: 1,
+          conflicts: [],
+        },
+        201,
+      );
+    }
+    if (/^\/v1\/brains\/[^/]+\/memory\/consolidate$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        observationsCreated: 1,
+        observationsRefined: 0,
+        mentalModelsRefreshed: 1,
+        unitsProcessed: 4,
+      });
+    }
+    if (/^\/v1\/mcp-hub\/connections\/[^/]+\/invoke$/.test(path)) {
+      if (path.includes("deadbeef")) return j({ reason: "not found" }, 404);
+      return j({
+        ok: true,
+        tool: "list_deals",
+        text: "# Enterprise Deals\n- Acme Cloud Modernization",
+      });
+    }
     if (/^\/v1\/brains\/[^/]+\/coach\/propose$/.test(path)) {
       if (path.includes("denied")) return j({ reason: "You cannot manage this brain" }, 403);
       return j({

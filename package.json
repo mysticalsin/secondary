@@ -14,7 +14,8 @@
     "dev": "pnpm --filter @secondary/web build && pnpm --filter @secondary/api dev",
     "dev:all": "node scripts/dev-all.mjs",
     "e2e": "playwright test -c e2e/playwright.config.ts",
-    "e2e:mcp": "node e2e/mcp-client.ts"
+    "e2e:mcp": "node e2e/mcp-client.ts",
+    "secondary": "node packages/cli/src/bin.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

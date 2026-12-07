@@ -8,42 +8,68 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, setPersona as storePersona } from "./api";
+import { ApiError, api } from "./api";
 import { I18nProvider, initialLang, isLang, type Lang, storeLang } from "./i18n";
+import { swrClear } from "./lib/swr";
 import { applyTheme, readTheme, storeTheme, type Theme } from "./lib/theme";
 import type { Me } from "./types";
 
+export interface ToastOptions {
+  undo?: () => void | Promise<void>;
+  undoLabel?: string;
+}
+
+export interface ToastState {
+  id: number;
+  message: string;
+  undo?: () => void | Promise<void>;
+  undoLabel?: string;
+}
+
 interface AppState {
   me: Me | null;
+  meLoading: boolean;
   meError: string | null;
-  /** Bumps when the demo persona changes, so every view refetches as the new viewer. */
+  meStatus: number | null;
+  meSignedInAs: string | null;
+  /** Bumps when the signed-in session refreshes, so views refetch cleanly. */
   epoch: number;
-  setPersona: (id: string) => void;
+  refreshSession: () => void;
   theme: Theme;
   setTheme: (t: Theme) => void;
   toast: string | null;
-  say: (msg: string) => void;
+  toastState: ToastState | null;
+  dismissToast: () => void;
+  say: (msg: string, opts?: ToastOptions) => void;
 }
 
 const Ctx = createContext<AppState | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
+  const [meLoading, setMeLoading] = useState(true);
   const [meError, setMeError] = useState<string | null>(null);
+  const [meStatus, setMeStatus] = useState<number | null>(null);
+  const [meSignedInAs, setMeSignedInAs] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [theme, setThemeState] = useState<Theme>(readTheme);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toastState, setToastState] = useState<ToastState | null>(null);
+  const toastSeq = useRef(0);
   const [lang, setLangState] = useState<Lang>(initialLang);
   // True once the person has picked a language by hand, so a late preference never overrides it.
   const chosen = useRef(false);
 
   useEffect(() => {
     let live = true;
+    setMeLoading(true);
     api.me().then(
       (m) => {
         if (!live) return;
         setMe(m);
+        setMeLoading(false);
         setMeError(null);
+        setMeStatus(null);
+        setMeSignedInAs(null);
         // Preferences follow the person across devices. Failing to read them changes nothing.
         api.prefs().then(
           (p) => {
@@ -56,8 +82,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           () => {},
         );
       },
-      (e: unknown) =>
-        live && setMeError(e instanceof Error ? e.message : "Could not load your profile."),
+      (e: unknown) => {
+        if (!live) return;
+        setMe(null);
+        setMeLoading(false);
+        if (e instanceof ApiError) {
+          setMeStatus(e.status);
+          setMeError(e.reason || e.message);
+          setMeSignedInAs(typeof e.body.signedInAs === "string" ? e.body.signedInAs : null);
+        } else {
+          setMeStatus(null);
+          setMeSignedInAs(null);
+          setMeError(e instanceof Error ? e.message : "Could not load your profile.");
+        }
+      },
     );
     return () => {
       live = false;
@@ -65,10 +103,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [epoch]);
 
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 6000);
+    if (!toastState) return;
+    const t = window.setTimeout(() => setToastState(null), 6000);
     return () => window.clearTimeout(t);
-  }, [toast]);
+  }, [toastState]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -88,10 +126,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setThemeState(t);
   }, []);
 
-  const setPersona = useCallback((id: string) => {
-    storePersona(id);
+  const refreshSession = useCallback(() => {
+    swrClear();
+    setMeError(null);
     setEpoch((e) => e + 1);
   }, []);
+
+  const say = useCallback((msg: string, opts?: ToastOptions) => {
+    toastSeq.current += 1;
+    setToastState({
+      id: toastSeq.current,
+      message: msg,
+      ...(opts?.undo ? { undo: opts.undo } : {}),
+      ...(opts?.undoLabel ? { undoLabel: opts.undoLabel } : {}),
+    });
+  }, []);
+
+  const dismissToast = useCallback(() => setToastState(null), []);
 
   const setLang = useCallback((l: Lang) => {
     chosen.current = true;
@@ -103,15 +154,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState>(
     () => ({
       me,
+      meLoading,
       meError,
+      meStatus,
+      meSignedInAs,
       epoch,
-      setPersona,
+      refreshSession,
       theme,
       setTheme,
-      toast,
-      say: setToast,
+      toast: toastState?.message ?? null,
+      toastState,
+      dismissToast,
+      say,
     }),
-    [me, meError, epoch, setPersona, theme, setTheme, toast],
+    [
+      me,
+      meLoading,
+      meError,
+      meStatus,
+      meSignedInAs,
+      epoch,
+      refreshSession,
+      theme,
+      setTheme,
+      toastState,
+      dismissToast,
+      say,
+    ],
   );
   return (
     <Ctx.Provider value={value}>

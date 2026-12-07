@@ -11,6 +11,8 @@ import { needFlag } from "../brains/open.ts";
 import { tenantStub } from "../stubs.ts";
 import type { AppDeps, AppEnv } from "../types.ts";
 import { bad, sess } from "../ux/util.ts";
+import { agentDataRoutes } from "./data.ts";
+import { excomRoutes } from "./excom.ts";
 import { runTurn } from "./turn.ts";
 import { viewsHandlers } from "./views.ts";
 
@@ -21,6 +23,9 @@ export function agentRoutes(deps: AppDeps): Hono<AppEnv> {
   r.use("/agent/*", flag);
   r.use("/views", flag);
   r.use("/views/*", flag);
+
+  r.route("/", agentDataRoutes());
+  r.route("/", excomRoutes());
 
   r.post("/agent/turn", async (c) => {
     let body: unknown;

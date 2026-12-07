@@ -55,6 +55,7 @@ const SECRET_NAMES = [
   "ENTRA_CLIENT_SECRET",
   "SCIM_TOKEN",
   "ANTHROPIC_API_KEY",
+  "MCP_CRED_KEY",
 ];
 
 /** A flat, sorted list of every binding a worker config holds. */

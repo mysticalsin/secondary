@@ -19,6 +19,7 @@ import {
   matchBrains,
   planProgram,
   type TurnRequestValue,
+  type UserKnowledgeProfile,
 } from "../../../../packages/contracts/src/agent-ui/index.ts";
 import { contractGate, gate } from "../ai/brief.ts";
 import { doBudget, withUserCap } from "../ai/budget.ts";
@@ -26,11 +27,14 @@ import { viewOf } from "../auth.ts";
 import { GOVERNANCE_BRAINS } from "../brains/nav.ts";
 import { admittedBrainParams, type Brain, brainOf } from "../brains/open.ts";
 import { humanIdsOf } from "../human.ts";
+import { mapBatchedSettled } from "../lib/batch.ts";
+import { authorizedMcpConnections } from "../mcp-hub/routes.ts";
 import type { AppDeps } from "../types.ts";
 import { audit, type C, sess } from "../ux/util.ts";
 import { recordUsage } from "../uxv2/ledger.ts";
 import { checkLines, hasRoot } from "./lines.ts";
 import { runLoop } from "./loop.ts";
+import { buildProfileSnapshot } from "./profile.ts";
 import { esc, runTool } from "./tools.ts";
 
 export type Mode = "ai" | "deterministic";
@@ -42,7 +46,12 @@ const MAX_PREVIOUS_LINES = 60;
 export async function admittedBrains(c: C): Promise<Brain[]> {
   const ids = await humanIdsOf(c.env, sess(c));
   const opened = (
-    await Promise.all(admittedBrainParams(c).map((p) => brainOf(c, p.param, ids)))
+    await mapBatchedSettled(
+      admittedBrainParams(c),
+      10,
+      (p) => brainOf(c, p.param, ids),
+      "admitted_brains",
+    )
   ).filter((b): b is Brain => b !== null);
   const rank = (b: Brain): number =>
     b.param === "me"
@@ -66,8 +75,21 @@ function namedBrains(req: TurnRequestValue, refs: readonly BrainRef[]): Set<stri
 }
 
 /** The one user message of the first round. Page text is never in it; the request text is escaped. */
-function promptOf(req: TurnRequestValue): string {
+function promptOf(req: TurnRequestValue, profile?: UserKnowledgeProfile | null): string {
   const parts: string[] = [];
+  if (profile) {
+    const compact = {
+      primaryDomain: profile.primaryDomain,
+      roles: profile.roleLabels.slice(0, 4),
+      brains: profile.brainCount,
+      pendingReviews: profile.pendingReviews,
+      openRisks: profile.openRisks,
+      openCommitments: profile.openCommitments,
+      openGaps: profile.openGaps,
+      mcpConnections: profile.mcpConnections.map((m) => ({ id: m.id, name: m.name })),
+    };
+    parts.push(`<user_profile>${esc(JSON.stringify(compact))}</user_profile>`);
+  }
   if (req.action) {
     const values = Object.entries(req.action.values)
       .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
@@ -119,9 +141,10 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
     queue = queue.then(f).catch(() => {});
   };
   let admittedIds: ReadonlySet<string> = new Set();
+  let admittedMcpIds: ReadonlySet<string> = new Set();
   const liveLine = (line: string) => {
     if (liveSent >= LIMITS.maxLines) return;
-    const ok = checkLines(line, admittedIds).lines[0];
+    const ok = checkLines(line, admittedIds, admittedMcpIds).lines[0];
     if (!ok) return;
     liveSent++;
     enqueue(async () => {
@@ -150,14 +173,16 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
   };
 
   try {
-    const brains = await admittedBrains(c);
+    const [brains, mcps] = await Promise.all([admittedBrains(c), authorizedMcpConnections(c)]);
     const refs: BrainRef[] = brains.map((b) => ({
       id: b.param,
       name: b.label,
       type: b.facts.type,
     }));
     const admitted = new Set(brains.map((b) => b.param));
+    const mcpSet = new Set(mcps.map((m) => m.id));
     admittedIds = admitted;
+    admittedMcpIds = mcpSet;
     const view = viewOf(s);
 
     // ---- the gate: nothing leaves the system unless every check says yes ----
@@ -173,6 +198,8 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
     else if ([...namedBrains(req, refs)].some((id) => refused.has(id))) reason = "ai_constraint";
     else ai = g;
 
+    const snap = await buildProfileSnapshot(c, brains, req.lang ?? "en").catch(() => null);
+
     if (ai) {
       try {
         const reach = brains.filter((b) => b.param !== "me" && !refused.has(b.param));
@@ -184,8 +211,13 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
         const out = await runLoop({
           ai,
           budget,
-          user: promptOf(req),
-          runTool: (name, input) => runTool({ c, brains: reach }, name, input),
+          user: promptOf(req, snap?.profile),
+          runTool: (name, input) =>
+            runTool(
+              { c, brains: reach, ...(deps.fetch ? { fetch: deps.fetch } : {}) },
+              name,
+              input,
+            ),
           onText,
           onToolUse: reset,
           ...(deps.fetch ? { fetch: deps.fetch } : {}),
@@ -204,7 +236,7 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
             if (text.slice(at + 1).trim()) cut = 1;
             text = at < 0 ? "" : text.slice(0, at);
           }
-          const checked = checkLines(text, admitted);
+          const checked = checkLines(text, admitted, mcpSet);
           checked.dropped += cut;
           // Nothing valid, or no root to hang it on: that is no answer.
           if (checked.lines.length && hasRoot(checked.lines)) {
@@ -233,8 +265,9 @@ export async function runTurn({ c, deps, req, turnId, send }: TurnInput): Promis
         ...(req.action ? { action: req.action } : {}),
         brains: refs,
         ...(req.lang ? { lang: req.lang } : {}),
+        ...(snap ? { profile: snap.profile } : {}),
       });
-      const checked = checkLines(plan.program, admitted);
+      const checked = checkLines(plan.program, admitted, mcpSet);
       lines = checked.lines;
       dropped = checked.dropped;
     }

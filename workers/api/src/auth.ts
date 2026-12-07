@@ -12,12 +12,14 @@ import { accessAllowed, accessLinked, entraEnabled, scimConfigured } from "./aut
 import { emailFromSession } from "./auth/identity.ts";
 import { SESSION_COOKIE } from "./auth/limits.ts";
 import { isUnsafeMethod, sameOrigin } from "./auth/session.ts";
+import { hashPat, hasPatHeader, parsePatHeader, tokenRouteVerdict } from "./auth/tokens.ts";
 import {
   HEADER_PRINCIPAL,
   HEADER_SIGNATURE,
   HEADER_TIMESTAMP,
   verifyInternalRequest,
 } from "./internal-auth.ts";
+import { switchedOff } from "./ops-admin.ts";
 import { getOrg, isRoleId, makeCtx, personaId, personaPrincipal } from "./org.ts";
 import { internalKeys, replayStore } from "./replay.ts";
 import { seedTenant } from "./seed.ts";
@@ -127,6 +129,8 @@ const INTERNAL_ROUTES: readonly { method: string; path: RegExp; scope: string }[
   { method: "GET", path: /^\/v1\/search$/, scope: READ },
   { method: "GET", path: /^\/v1\/accounts\/[^/]+$/, scope: READ },
   { method: "GET", path: /^\/v1\/governances$/, scope: READ },
+  { method: "GET", path: /^\/v1\/governances\/[^/]+$/, scope: READ },
+  { method: "GET", path: /^\/v1\/graph$/, scope: READ },
   { method: "GET", path: /^\/v1\/review$/, scope: READ },
   { method: "GET", path: /^\/v1\/wiki\/[^/]+\/search$/, scope: READ },
   { method: "GET", path: /^\/v1\/wiki\/[^/]+\/pages\/[^/]+$/, scope: READ },
@@ -136,6 +140,8 @@ const INTERNAL_ROUTES: readonly { method: string; path: RegExp; scope: string }[
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/coach\/propose$/, scope: "secondary.contribute" },
   // v4: the brains the caller may read, and pushing into one with their own rights (review only).
   { method: "GET", path: /^\/v1\/brains$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/showcase$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/changes$/, scope: READ },
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/push\/page$/, scope: "secondary.contribute" },
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/push\/change$/, scope: "secondary.contribute" },
   {
@@ -149,12 +155,54 @@ const INTERNAL_ROUTES: readonly { method: string; path: RegExp; scope: string }[
     path: /^\/v1\/personal\/items\/[^/]+\/contribute$/,
     scope: "secondary.contribute",
   },
+  // Enterprise Adaptive Intelligence & Bidirectional Read-Only External MCP Gateway
+  { method: "GET", path: /^\/v1\/agent\/profile$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/gaps$/, scope: READ },
+  { method: "GET", path: /^\/v1\/mcp-hub\/connections$/, scope: READ },
+  { method: "POST", path: /^\/v1\/mcp-hub\/connections\/[^/]+\/invoke$/, scope: READ },
+  // Governed Hybrid Hindsight Enterprise Brain Memory (never exposes PUT /config, DELETE, or conflict mutations)
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/memory$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/memory\/causal\/[^/]+$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/memory\/timeline$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/memory\/conflicts$/, scope: READ },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/recall$/, scope: READ },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/reflect$/, scope: READ },
+  { method: "POST", path: /^\/v1\/memory\/recall$/, scope: READ },
+  { method: "POST", path: /^\/v1\/memory\/reflect$/, scope: READ },
+  // Executive Committee (ExCom) read-only decision intelligence (never exposes POST /excom/decisions)
+  { method: "GET", path: /^\/v1\/agent\/data\/excom-brief$/, scope: READ },
+  { method: "POST", path: /^\/v1\/agent\/excom\/stress-test$/, scope: READ },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/retain$/, scope: "secondary.contribute" },
+  {
+    method: "POST",
+    path: /^\/v1\/brains\/[^/]+\/memory\/consolidate$/,
+    scope: "secondary.contribute",
+  },
 ];
 
 /** MCP gets this short list and nothing else: never /v1/actions or /v1/admin/*. */
 export function internalRouteVerdict(method: string, path: string, scope: string[]): "ok" | "no" {
   const r = INTERNAL_ROUTES.find((x) => x.method === method && x.path.test(path));
   return r && scope.includes(r.scope) ? "ok" : "no";
+}
+
+/**
+ * Canonicalize an email address for allowlist and bootstrap-grant matching.
+ * Lowercases all addresses. For Google-hosted personal mailboxes (gmail.com / googlemail.com),
+ * normalizes dots and +tag aliases in the local-part to match Google's single-mailbox delivery.
+ * Non-Gmail domains are strictly matched verbatim (case-insensitive).
+ */
+export function canonicalAllowEmail(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  const at = lower.lastIndexOf("@");
+  if (at <= 0) return lower;
+  const local = lower.slice(0, at);
+  const domain = lower.slice(at + 1);
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    const base = (local.split("+")[0] ?? local).replace(/\./g, "");
+    return `${base}@gmail.com`;
+  }
+  return `${local}@${domain}`;
 }
 
 export const authenticate =
@@ -168,8 +216,11 @@ export const authenticate =
     const internalPresent = [HEADER_SIGNATURE, HEADER_PRINCIPAL, HEADER_TIMESTAMP].some(
       (h) => c.req.header(h) !== undefined,
     );
+    const authHeader = c.req.header("Authorization");
+    const patPresent = !internalPresent && hasPatHeader(authHeader);
     let internal: Session["internal"] = null;
     let internalPersona: string | undefined;
+    let patPrincipalId: string | null = null;
     let email: string | null = null;
     let via: "entra" | "access" | "internal" = "access";
     if (internalPresent) {
@@ -201,6 +252,41 @@ export const authenticate =
       );
       if (verdict !== "ok")
         return c.json({ error: "forbidden", reason: "Not available to MCP clients" }, 403);
+    } else if (patPresent) {
+      // Scoped Personal Access Token (`Authorization: Bearer sec_pat_<tenant>.<48hex>`).
+      // Fail closed on any invalid, expired, revoked, or cross-tenant token: never falls through!
+      via = "internal";
+      const parsed = parsePatHeader(authHeader);
+      if (!parsed) return c.json({ error: "unauthorized" }, 401);
+      const tokenHash = await hashPat(parsed.raw);
+      const verified = await tenantStub(c.env, parsed.tenantId).tokenVerify(tokenHash, now);
+      if (!verified) return c.json({ error: "unauthorized" }, 401);
+      const tokenEmail = verified.email.trim().toLowerCase();
+      if (tenantFor(tokenEmail, c.env) !== parsed.tenantId) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      const verdict = tokenRouteVerdict(c.req.method, new URL(c.req.url).pathname, verified.scopes);
+      if (!verdict.ok) {
+        return c.json(
+          {
+            error: "forbidden",
+            reason: verdict.requiredScope
+              ? `API token requires scope "${verdict.requiredScope}"`
+              : "This endpoint requires interactive sign-in and is not available to API/CLI tokens",
+          },
+          403,
+        );
+      }
+      email = tokenEmail;
+      patPrincipalId = verified.principalId;
+      internalPersona = verified.persona ?? undefined;
+      internal = {
+        clientId: "cli_token",
+        tool: "cli",
+        scope: verified.scopes,
+        grantId: verified.id,
+        host: "cli",
+      };
     } else {
       // Entra browser session first (AUTH_MODE entra or both). A bad cookie falls through to Access
       // only in `both`; in `entra` mode nothing else can identify the request.
@@ -221,16 +307,40 @@ export const authenticate =
     }
     if (!email) return c.json({ error: "unauthorized" }, 401);
 
+    // Optional strict allowlist secret (ALLOWED_EMAILS). When set, ONLY listed emails may access
+    // this deployment across Access, Entra, PAT, and MCP channels (fail-closed 403 for all others).
+    const allowedRaw = (c.env.ALLOWED_EMAILS ?? "").trim();
+    if (allowedRaw) {
+      const allowedSet = new Set(
+        allowedRaw
+          .split(/[\s,;]+/)
+          .map((x) => canonicalAllowEmail(x))
+          .filter(Boolean),
+      );
+      if (!allowedSet.has(canonicalAllowEmail(email))) {
+        return c.json(
+          {
+            error: "forbidden",
+            reason: "Access is restricted to invited users",
+            // Only echo the caller's own verified identity on interactive browser sessions
+            // so the user can immediately see which account they signed in with and switch.
+            ...(!internalPresent && !patPresent ? { signedInAs: email } : {}),
+          },
+          403,
+        );
+      }
+    }
+
     const tenantId = tenantFor(email, c.env);
 
     // Demo persona: dev only. In any other environment the header is ignored.
     let persona: Session["persona"] = null;
     let actAs: ActAs | null = null;
-    // Dev only. Internal calls carry their own persona and never read the header.
+    // Dev only. Internal and PAT calls carry their own persona and never read the header.
     const asked =
       c.env.ENVIRONMENT !== "dev"
         ? undefined
-        : internalPresent
+        : internalPresent || patPresent
           ? internalPersona
           : c.req.header("X-Demo-Persona");
     if (asked !== undefined) {
@@ -256,16 +366,62 @@ export const authenticate =
       await seedTenant(c.env, { tenantId, now }, false);
       s = await stub.session(sessionInput);
     }
+    // Optional runtime BOOTSTRAP_GRANTS secret: provision roles/scopes once on first sign-in
+    // when an invited principal has zero stored roles yet. Never overwrites manual admin edits.
+    if (!actAs && s.principal.roleIds.length === 0 && c.env.BOOTSTRAP_GRANTS) {
+      try {
+        const grants = JSON.parse(c.env.BOOTSTRAP_GRANTS) as Record<
+          string,
+          {
+            roles?: string[];
+            scopes?: {
+              scope_type: "global" | "department" | "circle" | "account";
+              scope_id: string;
+            }[];
+          }
+        >;
+        const exactKey = email.trim().toLowerCase();
+        const canonEmail = canonicalAllowEmail(email);
+        const g =
+          grants[exactKey] ??
+          Object.entries(grants).find(([k]) => canonicalAllowEmail(k) === canonEmail)?.[1];
+        if (g?.roles?.length) {
+          const applied = await stub.ensurePrincipalGrant(email, g.roles, g.scopes ?? []);
+          if (applied) s = await stub.session(sessionInput);
+        }
+      } catch {
+        // Malformed secret never crashes auth
+      }
+    }
     // Dev only: the synthetic wiki, once per seed version (it is a no-op elsewhere and when done).
-    if (s.config && c.env.ENVIRONMENT === "dev") await ensureWikiSeed(c.env, tenantId, now);
+    // Guarded so a transient seed issue never blocks authentication or crashes /v1/me.
+    if (s.config && c.env.ENVIRONMENT === "dev") {
+      try {
+        await ensureWikiSeed(c.env, tenantId, now);
+      } catch (err) {
+        console.warn(
+          JSON.stringify({
+            at: "auth_wiki_seed",
+            error: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+          }),
+        );
+      }
+    }
     // Deprovisioned in the directory (SCIM): no identity source can sign this principal in.
     if (!s.active) return c.json({ error: "unauthorized" }, 401);
+    if (patPresent) {
+      if (patPrincipalId && s.principal.id !== patPrincipalId) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      if (!s.switches.mcp) return c.json(switchedOff("mcp"), 503);
+    }
     // A connection the person revoked is refused here, whatever the token still says (the MCP worker
     // also deletes the grant when it sees this answer).
     // M-3: an MCP call that does not say which connection it is cannot be checked against a revocation, so
     // it is refused (fail closed) instead of skipping the check.
-    if (internal && !internal.grantId) return c.json({ error: "grant_required" }, 400);
-    if (internal?.grantId) {
+    if (internal && !patPresent && !internal.grantId)
+      return c.json({ error: "grant_required" }, 400);
+    if (internal?.grantId && !patPresent) {
       const seen = await stub.agentSeen({
         principalId: s.principal.id,
         grantId: internal.grantId,
@@ -291,7 +447,9 @@ export const authenticate =
       internal,
       switches: s.switches,
       // Roles are data: the tenant's role table replaces the built-in roles (admin/client.ts).
-      org: s.config ? await tenantOrg(c.env, tenantId, getOrg(s.config), s.rolesVersion) : null,
+      org: s.config
+        ? await tenantOrg(c.env, tenantId, getOrg(s.config, s.customNodes), s.rolesVersion)
+        : null,
     };
     c.set("session", session);
     await next();

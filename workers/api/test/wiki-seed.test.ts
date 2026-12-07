@@ -125,6 +125,32 @@ describe("seed content", () => {
       expect(pages.filter((p) => p.type === "topic").length, role).toBe(3);
     }
   });
+
+  it("populates Living Memory, Truth Conflicts, ExCom Decisions, Knowledge Gaps, and Pending Proposals", async () => {
+    expect(summary.memories).toBeGreaterThanOrEqual(20);
+    expect(summary.gaps).toBeGreaterThanOrEqual(5);
+    expect(summary.proposals).toBeGreaterThanOrEqual(2);
+
+    const coreStats = await wsOf(ALPHA, "global").memStats();
+    expect(coreStats.counts.directive).toBeGreaterThanOrEqual(2);
+    expect(coreStats.counts.mental_model).toBeGreaterThanOrEqual(1);
+    expect(coreStats.counts.world + coreStats.counts.experience).toBeGreaterThanOrEqual(7);
+
+    const bidConflicts = await wsOf(ALPHA, "c_bid").memConflicts();
+    expect(bidConflicts.length).toBeGreaterThanOrEqual(2);
+
+    const corePending = await wsOf(ALPHA, "global").pending(10);
+    expect(corePending.length).toBeGreaterThanOrEqual(1);
+
+    const briefRes = await as("ceo", "/v1/agent/data/excom-brief", { env: ON });
+    expect(briefRes.status).toBe(200);
+    const brief = await json<Loose>(briefRes);
+    expect(brief.kpis.truthConflicts).toBeGreaterThanOrEqual(2);
+    expect(brief.kpis.driftingDecisions).toBeGreaterThanOrEqual(1);
+    expect(brief.kpis.knowledgeGaps).toBeGreaterThanOrEqual(3);
+    expect(brief.decisionLedger.length).toBeGreaterThanOrEqual(3);
+    expect(brief.blindSpots.length).toBeGreaterThanOrEqual(3);
+  });
 });
 
 describe("planes and rights", () => {
@@ -249,6 +275,11 @@ describe("rerun, versions and environments", () => {
     await tenantDo(ALPHA).seedDone(WIKI_SEED_VERSION - 1);
     const again = await ensureWikiSeed(testEnv(ON), ALPHA, Date.now() + DAY);
     expect(again.status).toBe("seeded");
+    if (again.status === "seeded") {
+      expect(again.memories).toBe(0);
+      expect(again.gaps).toBe(0);
+      expect(again.proposals).toBe(0);
+    }
     const after = await Promise.all(["global", "a_acme", "c_bid", "personal:u_ceo"].map(pagesOf));
     expect(after.map((p) => p.length)).toEqual(before.map((p) => p.length));
     expect((await wsOf(ALPHA, "a_acme").wikiFacts({ limit: 5000 })).length).toBe(factsBefore);

@@ -13,11 +13,13 @@ import { ux2 } from "../uxv2/api";
 import { AccessPage } from "../views/brains/Access";
 import { ProposalPage } from "../views/waiting/Proposal";
 import type { WikiIndex, WikiPageRow } from "../views/wiki/types";
+import { installTestApi } from "./http-stub";
 
-const persona = (p: string) => window.localStorage.setItem("secondary.persona", p);
+let stub: ReturnType<typeof installTestApi>;
 beforeEach(() => {
   window.localStorage.clear();
   vi.restoreAllMocks();
+  stub = installTestApi("ceo");
 });
 
 const row = (id: string, title: string, type: string): WikiPageRow => ({
@@ -85,9 +87,9 @@ describe("contents tree", () => {
   });
 });
 
-describe("sidebar: only what the persona can read", () => {
-  const show = (p: string) => {
-    persona(p);
+describe("sidebar: only what the user can read", () => {
+  const show = (p: "ceo" | "head_bid" | "consultant") => {
+    stub.setUser(p);
     return render(
       <MemoryRouter initialEntries={["/"]}>
         <AppProvider>
@@ -99,27 +101,27 @@ describe("sidebar: only what the persona can read", () => {
   it("shows the CEO every governance brain and the Head of Bid only theirs", async () => {
     const ceo = show("ceo");
     expect(await screen.findByRole("link", { name: "Sales" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Delivery excellence" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Acme Synthetic SA" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Delivery" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Acme Enterprise" })).toBeVisible();
     expect(screen.getByRole("link", { name: "Company Global" })).toBeVisible();
     expect(screen.getByRole("link", { name: "My Personal Brain" })).toBeVisible();
     ceo.unmount();
     show("head_bid");
     expect(await screen.findByRole("link", { name: "Bid & Pre-sales" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Acme Synthetic SA" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Acme Enterprise" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "Sales" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Delivery excellence" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Delivery" })).not.toBeInTheDocument();
   });
   it("puts the Waiting for you count in a badge", async () => {
     show("head_bid");
     const link = await screen.findByRole("link", { name: /Waiting for you/ });
-    await waitFor(() => expect(within(link).getByText("8")).toBeVisible());
+    await waitFor(() => expect(within(link).getByText("1")).toBeVisible());
   });
 });
 
 describe("pending proposal: Approve waits for every change", () => {
   const open = () => {
-    persona("head_bid");
+    stub.setUser("head_bid");
     return render(
       <MemoryRouter initialEntries={["/waiting/q_prop_1"]}>
         <AppProvider>
@@ -195,7 +197,7 @@ describe("pending proposal: Approve waits for every change", () => {
 
 describe("members and access", () => {
   it("offers roles with a line of help each, and Remove access", async () => {
-    persona("head_bid");
+    stub.setUser("head_bid");
     render(
       <MemoryRouter initialEntries={["/brains/c_bid/access"]}>
         <AppProvider>
@@ -207,7 +209,7 @@ describe("members and access", () => {
     );
     const user = userEvent.setup();
     expect(await screen.findByText("Everyone at Mantu")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: /Role of consultant@example.invalid/ }));
+    await user.click(screen.getByRole("button", { name: /Role of consultant@corp.example/ }));
     const menu = screen.getByRole("menu", { name: /Role of consultant/ });
     expect(within(menu).getByText("Open and read every page")).toBeVisible();
     expect(within(menu).getByText("Write and propose pages")).toBeVisible();

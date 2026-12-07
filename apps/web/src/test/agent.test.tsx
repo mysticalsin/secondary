@@ -13,14 +13,14 @@ import { writeSettings } from "../agent/settings";
 import * as streamMod from "../agent/stream";
 import { Thread } from "../agent/Thread";
 import { viewsApi } from "../agent/views";
-import * as mockAgent from "../mock/agent";
 import { AppProvider } from "../state";
+import { installTestApi } from "./http-stub";
 
-const persona = (p: string) => window.localStorage.setItem("secondary.persona", p);
+let stub: ReturnType<typeof installTestApi>;
 beforeEach(() => {
   window.localStorage.clear();
-  persona("ceo");
   clearResolveCache();
+  stub = installTestApi("ceo");
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -174,8 +174,12 @@ describe("hostile answers", () => {
 });
 
 describe("actions and refinements", () => {
+  const turnBodies = () =>
+    stub.fetchMock.mock.calls
+      .filter(([u]) => String(u).includes("/v1/agent/turn"))
+      .map(([, init]) => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+
   it("a button posts a structured action and the next answer is the focus panel", async () => {
-    const spy = vi.spyOn(mockAgent, "agentTurnResponse");
     app(<Thread variant="page" />);
     await ask("Show me where Bid & Pre-sales stands this month");
     expect(
@@ -187,11 +191,11 @@ describe("actions and refinements", () => {
     // AI off: the answer says so quietly.
     expect(await screen.findByTestId("agent-det-note")).toHaveTextContent("AI is switched off");
     await userEvent.click(await screen.findByRole("button", { name: "Focus: Bid & Pre-sales" }));
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
-    expect(spy.mock.calls[1]?.[0]).toMatchObject({
+    await waitFor(() => expect(turnBodies()).toHaveLength(2));
+    expect(turnBodies()[1]).toMatchObject({
       action: { action: "focus", values: { brain: "c_bid" } },
     });
-    expect(spy.mock.calls[1]?.[0]).not.toHaveProperty("text");
+    expect(turnBodies()[1]).not.toHaveProperty("text");
     expect(
       await screen.findByRole("heading", { name: /Bid & Pre-sales: In focus/ }),
     ).toBeInTheDocument();
@@ -201,17 +205,16 @@ describe("actions and refinements", () => {
 
   it("refine sends the previous program, and density and language come from the device settings", async () => {
     writeSettings({ density: "compact", lang: "fr" });
-    const spy = vi.spyOn(mockAgent, "agentTurnResponse");
     app(<Thread variant="page" />);
     await ask("Show me where Bid & Pre-sales stands");
     const pin = await screen.findByRole("button", { name: "Pin" });
     expect(pin).toBeEnabled();
-    expect(spy.mock.calls[0]?.[0]).toMatchObject({ lang: "fr", density: "compact" });
+    expect(turnBodies()[0]).toMatchObject({ lang: "fr", density: "compact" });
     await userEvent.click(screen.getByRole("button", { name: "Refine" }));
     const box = await screen.findByRole("textbox", { name: "Refine this answer" });
     await userEvent.type(box, "make this denser{Enter}");
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
-    const body = spy.mock.calls[1]?.[0] as { previous?: string; text?: string };
+    await waitFor(() => expect(turnBodies()).toHaveLength(2));
+    const body = turnBodies()[1] as { previous?: string; text?: string };
     expect(body.text).toBe("make this denser");
     expect(body.previous).toContain("root = Stack(");
     await waitFor(() => expect(document.querySelectorAll(".ag-grid").length).toBeGreaterThan(0));
@@ -229,9 +232,15 @@ describe("actions and refinements", () => {
   });
 
   it("explains a refused turn and offers a retry", async () => {
-    vi.spyOn(mockAgent, "agentTurnResponse").mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 }),
-    );
+    const base = stub.fetchMock.getMockImplementation();
+    let failedOnce = false;
+    stub.fetchMock.mockImplementation(async (u, init) => {
+      if (String(u).includes("/v1/agent/turn") && !failedOnce) {
+        failedOnce = true;
+        return new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 });
+      }
+      return (base as NonNullable<typeof base>)(u, init);
+    });
     app(<Thread variant="page" />);
     await ask("one more thing");
     const err = await screen.findByRole("alert");
@@ -242,7 +251,6 @@ describe("actions and refinements", () => {
   });
 
   it("Enter sends, Shift and Enter add a line, 500 characters at most", async () => {
-    const spy = vi.spyOn(mockAgent, "agentTurnResponse");
     app(<Thread variant="page" />);
     const box = (await screen.findByRole("textbox", {
       name: "Ask My Agent",
@@ -250,9 +258,9 @@ describe("actions and refinements", () => {
     expect(box.maxLength).toBe(500);
     await userEvent.type(box, "first{Shift>}{Enter}{/Shift}second");
     expect(box.value).toBe("first\nsecond");
-    expect(spy).not.toHaveBeenCalled();
+    expect(turnBodies()).toHaveLength(0);
     await userEvent.type(box, "{Enter}");
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(turnBodies()).toHaveLength(1));
     expect(box.value).toBe("");
   });
 
@@ -305,7 +313,7 @@ describe("saved views", () => {
     expect(await viewsApi.list("home")).toHaveLength(0);
   });
 
-  it("a shared view shows a lower persona locked cards and nothing more", async () => {
+  it("a shared view shows a lower-privilege user locked cards and nothing more", async () => {
     const program = [
       "root = Stack([c1, c2])",
       'c1 = InsightCard("Sales secrets", [f1])',
@@ -313,13 +321,13 @@ describe("saved views", () => {
       'c2 = InsightCard("Bid flow", [f2])',
       'f2 = Funnel("c_bid", "30d")',
     ].join("\n");
-    persona("ceo");
+    stub.setUser("ceo");
     const v = await viewsApi.create({ name: "Both", program, pin: "home" });
     const own = await viewsApi.list("home");
     expect(own[0]?.tree?.children.map((c) => c.type)).toEqual(["InsightCard", "InsightCard"]);
     const { shareId, path } = await viewsApi.share(v.id);
     expect(path).toBe(`/agent/shared/${shareId}`);
-    persona("head_bid");
+    stub.setUser("head_bid");
     clearResolveCache();
     render(
       <MemoryRouter initialEntries={[path]}>

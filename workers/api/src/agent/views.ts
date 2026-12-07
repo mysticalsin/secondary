@@ -9,13 +9,15 @@ import {
   type AgentNode,
   brainRefs,
   lockTree,
+  mcpRefs,
   SavedViewInput,
   type SavedViewInputValue,
   viewOfProgram,
 } from "../../../../packages/contracts/src/agent-ui/index.ts";
 import { brainOf } from "../brains/open.ts";
+import { authorizedMcpConnections } from "../mcp-hub/routes.ts";
 import { personalScope } from "../scope.ts";
-import { workspaceStub } from "../stubs.ts";
+import { tenantStub, workspaceStub } from "../stubs.ts";
 import { audit, bad, type C, notFound, sess } from "../ux/util.ts";
 import type { ItemRecord } from "../workspace.ts";
 
@@ -81,11 +83,17 @@ export async function treeFor(
   check = readChecker(c),
 ): Promise<AgentNode | null> {
   const v = viewOfProgram(program);
-  const canRead = await check(v.root ? brainRefs(v.root) : []);
-  return lockTree(v.root, canRead).tree;
+  const mcps = v.root ? mcpRefs(v.root) : [];
+  const [canRead, mcpIds] = await Promise.all([
+    check(v.root ? brainRefs(v.root) : []),
+    mcps.length
+      ? authorizedMcpConnections(c).then((list) => new Set(list.map((m) => m.id)))
+      : Promise.resolve(new Set<string>()),
+  ]);
+  return lockTree(v.root, canRead, (cid) => mcpIds.has(cid)).tree;
 }
 
-/** A program that may be stored: it parses to a root with nothing dropped or refused, and names only brains this person can read. */
+/** A program that may be stored: it parses to a root with nothing dropped or refused, and names only brains and MCPs this person can read. */
 async function checkedProgram(c: C, program: string, pin: Pin): Promise<void> {
   const v = viewOfProgram(program);
   // Finished (no open statement), nothing waiting on a line that is not there, nothing dropped or refused.
@@ -94,6 +102,11 @@ async function checkedProgram(c: C, program: string, pin: Pin): Promise<void> {
   const ids = [...brainRefs(v.root), ...(pin === "home" ? [] : [pin.brain])];
   const canRead = await readChecker(c)(ids);
   if (!ids.every(canRead)) throw bad("brain_not_readable");
+  const mcps = mcpRefs(v.root);
+  if (mcps.length) {
+    const allowed = new Set((await authorizedMcpConnections(c)).map((m) => m.id));
+    if (!mcps.every((m) => allowed.has(m))) throw bad("brain_not_readable");
+  }
 }
 
 async function present(
@@ -267,6 +280,43 @@ export function viewsHandlers() {
 
     async share(c: C): Promise<Response> {
       const { row, st } = await loadMine(c);
+      const s = sess(c);
+      const v = viewOfProgram(st.program);
+      const refBrains = [
+        ...new Set([
+          ...(v.root ? brainRefs(v.root) : []),
+          ...(st.pin === "home" ? [] : [st.pin.brain]),
+        ]),
+      ];
+      const targets = refBrains.length ? refBrains : ["me"];
+      const tenant = tenantStub(c.env, s.tenantId);
+      for (const bid of targets) {
+        const brainType: "personal" | "team" | "account" | "global" =
+          bid === "me"
+            ? "personal"
+            : bid === "core"
+              ? "global"
+              : bid.startsWith("a_")
+                ? "account"
+                : "team";
+        const rule = await tenant.entEvalRule({
+          actorType: s.internal ? "agent" : "human",
+          actorRoles: s.principal.roleIds,
+          action: "share_view",
+          brainId: bid,
+          brainType,
+          hasFlags: false,
+        });
+        if (rule?.action === "block") {
+          return c.json(
+            {
+              error: "blocked_by_rule",
+              reason: rule.message || `Blocked by governance rule ${rule.ruleId}`,
+            },
+            403,
+          );
+        }
+      }
       if (
         !(await audit(c, {
           action: "agent.share",
@@ -278,7 +328,7 @@ export function viewsHandlers() {
       )
         return c.json({ error: "audit_unavailable" }, 503);
       const shareId = st.shareId ?? crypto.randomUUID();
-      const now = sess(c).ctx.now;
+      const now = s.ctx.now;
       await writeShare(c, shareId, st, now);
       if (!st.shareId)
         await mine(c).scratch(
@@ -289,7 +339,7 @@ export function viewsHandlers() {
             plane: "PERSONAL_HOSTED",
             origin: "personal",
             status: "draft",
-            authorId: sess(c).principal.id,
+            authorId: s.principal.id,
             body: bodyOf({ ...st, shareId }),
           },
           now,

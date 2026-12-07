@@ -11,7 +11,6 @@ const LEAD = "b3.lead@example.invalid";
 const BID = "b3.bid@example.invalid";
 const CONS = "b3.cons@example.invalid";
 const CEO = "b3.ceo@example.invalid";
-const ADMIN = "b3.admin@example.invalid";
 const ACC = "a_acme";
 const NDA = "a_calypso";
 

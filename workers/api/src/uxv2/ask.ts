@@ -232,6 +232,7 @@ export function askRoutes(deps: AppDeps): Hono<AppEnv> {
       if (!t) return c.json({ error: "not_found" }, 404);
       targets = [t];
     }
+    const includeMcp = b.includeMcp === true;
     const limited = await tenantStub(c.env, s.tenantId).hit(
       `uxv2_ask:${s.principal.id}`,
       s.ctx.now,
@@ -248,7 +249,7 @@ export function askRoutes(deps: AppDeps): Hono<AppEnv> {
         const send: Send = (event, data) =>
           ctrl.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         try {
-          await answer(c, deps, q, tokens, targets, send);
+          await answer(c, deps, q, tokens, targets, send, includeMcp);
         } catch (e) {
           console.warn(JSON.stringify({ at: "ux2_ask", error: String(e).slice(0, 160) }));
           send("error", { error: "internal_error" });
@@ -395,11 +396,91 @@ async function answer(
   tokens: string[],
   targets: Target[],
   send: Send,
+  includeMcp = false,
 ): Promise<void> {
   const s = sess(c);
   const view = viewOf(s);
   send("status", { stage: "index" });
-  const got = await retrieve(c, targets, tokens);
+
+  // Opt-in live external MCP federation: never runs if mcp_external switch is off or if target
+  // scope explicitly targets an NDA/no-AI account.
+  const canFederateMcp =
+    includeMcp &&
+    s.switches.mcp_external &&
+    !targets.some(
+      (t) => view.nodes.get(t.nodeId)?.kind === "account" && contractGate(view, t.nodeId) !== null,
+    );
+
+  const recallMemory = async () => {
+    const picked = targets.slice(0, 6);
+    const per = await Promise.all(
+      picked.map(async (t) => {
+        const stub = stubOf(c, t.scope);
+        const rec = await stub.memRecall(
+          {
+            query: q,
+            types: ["mental_model", "observation", "world", "experience"],
+            limit: 3,
+            bumpRecall: true,
+          },
+          s.ctx.now,
+        );
+        return { t, stub, hits: rec.hits };
+      }),
+    );
+    const oks = await readableMany(
+      c,
+      per.map((p) => ({
+        w: { view, personal: p.t.personal, stub: p.stub },
+        ids: p.hits.flatMap((h) => h.unit.sourceIds),
+      })),
+    );
+    const out: {
+      id: string;
+      workspaceId: string;
+      brainLabel: string;
+      bankType: string;
+      text: string;
+      proofCount: number;
+      score: number;
+      ranks: Record<string, number>;
+    }[] = [];
+    per.forEach((p, i) => {
+      const ok = oks[i] as Readable;
+      for (const h of p.hits) {
+        if (!p.t.personal && view.nodes.get(h.unit.gateNodeId)?.level !== "content") continue;
+        if (h.unit.sourceIds.length && !h.unit.sourceIds.every((sid) => ok.has(sid))) continue;
+        out.push({
+          id: h.unit.id,
+          workspaceId: p.t.param,
+          brainLabel: p.t.label,
+          bankType: h.unit.bankType,
+          text: h.unit.text,
+          proofCount: h.unit.proofCount,
+          score: h.finalScore,
+          ranks: h.ranks as Record<string, number>,
+        });
+      }
+    });
+    return out.sort((a, b) => b.score - a.score).slice(0, 5);
+  };
+
+  const [got, mcpCitations, memoryHits] = await Promise.all([
+    retrieve(c, targets, tokens),
+    canFederateMcp
+      ? import("../mcp-hub/routes.ts")
+          .then((m) =>
+            m.liveMcpQueryForAsk(
+              c,
+              deps,
+              q,
+              targets.map((t) => t.param),
+            ),
+          )
+          .catch(() => [])
+      : Promise.resolve([]),
+    recallMemory().catch(() => []),
+  ]);
   send("status", { stage: "read" });
 
   let markdown: string;
@@ -423,7 +504,18 @@ async function answer(
   };
 
   if (!supported.length && !got.hits.length) {
-    markdown = "The brain holds nothing you may read that answers this.";
+    if (memoryHits.length) {
+      markdown = [
+        "Grounded brain memory (observations, mental models & temporal recall):",
+        ...memoryHits.map(
+          (m) => `- **${m.brainLabel}** (${m.bankType}, proof:${m.proofCount}): ${m.text}`,
+        ),
+      ].join("\n");
+    } else {
+      markdown = mcpCitations.length
+        ? "No internal wiki page answered this yet, but live external MCP sources returned context below."
+        : "The brain holds nothing you may read that answers this.";
+    }
     cited = [];
   } else {
     // Deterministic answer, index first: the most relevant pages with one line each, then the key
@@ -490,13 +582,26 @@ async function answer(
       workspaceId: p.ws.param,
       sourceIds: p.sourceIds,
     });
+  for (const mc of mcpCitations) send("mcp_citation", mc);
+  for (const mh of memoryHits) send("memory_citation", mh);
   const top = got.pages[0] ?? got.hits[0];
   const topNode = top && !top.ws.personal && view.nodes.has(top.ws.nodeId) ? top.ws.nodeId : null;
   send(
     "plan",
     (topNode ? planView(view, { nodeId: topNode }) : null) ?? planView(view, { prompt: q }),
   );
-  send("answer", { markdown, unknown: cited.length === 0 });
+  send("answer", {
+    markdown,
+    unknown: cited.length === 0 && mcpCitations.length === 0 && memoryHits.length === 0,
+  });
+  if (cited.length === 0 && memoryHits.length === 0 && targets.length > 0) {
+    const gapTarget =
+      targets.length === 1 ? targets[0] : (targets.find((t) => !t.personal) ?? targets[0]);
+    if (gapTarget) {
+      const { recordQueryGapIfSafe } = await import("../brains/gaps.ts");
+      await recordQueryGapIfSafe(c, gapTarget.scope, q);
+    }
+  }
 
   const spent = model ? model.inputTokens + model.outputTokens : 0;
   await recordUsage(c.env, s.tenantId, s.principal.id, s.ctx.now, {

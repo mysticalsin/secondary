@@ -18,13 +18,14 @@ import { QueryChips } from "../insights/QueryChips";
 import { SegmentBar } from "../insights/SegmentBar";
 import { Segmented } from "../insights/Segmented";
 import type { Constellation, Dot, HealthPoint } from "../insights/types";
-import { insightsOf, overviewOf } from "../mock/v5";
 import { AppProvider } from "../state";
+import { installTestApi } from "./http-stub";
 
-const persona = (p: string) => window.localStorage.setItem("secondary.persona", p);
+let stub: ReturnType<typeof installTestApi>;
 beforeEach(() => {
   window.localStorage.clear();
   vi.restoreAllMocks();
+  stub = installTestApi("head_bid");
 });
 
 const mk = (n: number, sectors = ["bid", "method", "offer"]): Constellation => {
@@ -303,36 +304,7 @@ describe("small charts", () => {
   });
 });
 
-describe("mock data follows the API contract", () => {
-  const bid = {
-    id: "c_bid",
-    name: "Bid & Pre-sales",
-    type: "team",
-    template: "bid",
-    collections: [],
-  };
-  it("buckets 1240 pages to at most 640 dots, with the legend saying how many pages a dot is", () => {
-    const d = insightsOf(bid, new URLSearchParams("q=pricing method"));
-    expect(d.constellation.legend.total).toBe(1240);
-    expect(d.constellation.legend.perDot).toBe(2);
-    expect(d.constellation.dots.reduce((n, x) => n + x.k, 0)).toBe(1240);
-    expect(d.constellation.dots.length).toBeLessThanOrEqual(645);
-    expect(d.constellation.dots.filter((x) => x.highlight)).toHaveLength(5);
-    expect(d.constellation.terms.map((t) => t.term)).toEqual(["pricing", "method"]);
-    expect(d.health.points).toHaveLength(620);
-    expect(d.flow.stages.map((s) => s.key)).toContain("promoted");
-  });
-  it("is deterministic and the overview carries no titles", () => {
-    expect(insightsOf(bid, new URLSearchParams()).constellation).toEqual(
-      insightsOf(bid, new URLSearchParams()).constellation,
-    );
-    const o = overviewOf([bid]);
-    expect(JSON.stringify(o)).not.toContain("Pricing");
-    expect(o.brains[0]?.dots.length).toBeGreaterThan(50);
-  });
-});
-
-describe("views against the mock", () => {
+describe("views against the API", () => {
   const wrap = (ui: React.ReactNode) =>
     render(
       <MemoryRouter>
@@ -341,7 +313,7 @@ describe("views against the mock", () => {
     );
 
   it("the Insights tab renders the four cards, switches score kind and mode, and opens a table twin", async () => {
-    persona("head_bid");
+    stub.setUser("head_bid");
     const user = userEvent.setup();
     wrap(<InsightsTab brainId="c_bid" />);
     const map = await screen.findByTestId("insight-constellation");
@@ -364,8 +336,8 @@ describe("views against the mock", () => {
     expect(within(screen.getByTestId("insight-flow")).getByRole("table")).toBeInTheDocument();
   });
 
-  it("the Glance grid shows one tile per brain the persona can open, each a link to its Insights", async () => {
-    persona("consultant");
+  it("the Glance grid shows one tile per brain the user can open, each a link to its Insights", async () => {
+    stub.setUser("consultant");
     wrap(<Glance />);
     const tiles = await screen.findAllByRole("link");
     expect(tiles.length).toBeGreaterThanOrEqual(2);

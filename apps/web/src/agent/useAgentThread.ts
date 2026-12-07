@@ -14,6 +14,7 @@ import {
   type HistoryEntry,
   readHistory,
   readSettings,
+  setHistoryScope,
   writeHistory,
 } from "./settings";
 import { errorKey, streamTurn, type TurnBody } from "./stream";
@@ -59,7 +60,9 @@ const newId = () => `a${Date.now().toString(36)}${(seq++).toString(36)}`;
 
 export function useAgentThread() {
   const { lang } = useI18n();
-  const { epoch } = useApp();
+  const { me, epoch } = useApp();
+  const scopeId = me?.principal.id ?? "default";
+  setHistoryScope(scopeId);
   const [answers, setAnswers] = useState<Answer[]>(() => readHistory().map(fromHistory));
   const abort = useRef<AbortController | null>(null);
   const live = useRef(true);
@@ -70,16 +73,17 @@ export function useAgentThread() {
     setAnswers((all) => all.map((a) => (a.id === id ? { ...a, ...p } : a)));
   }, []);
 
-  // A different person (the dev persona picker) has their own history.
+  // Reload device history if the active user session changes.
   const first = useRef(true);
   useEffect(() => {
+    setHistoryScope(scopeId);
     if (first.current) {
       first.current = false;
       return;
     }
     abort.current?.abort();
     setAnswers(readHistory().map(fromHistory));
-  }, [epoch]);
+  }, [epoch, scopeId]);
 
   useEffect(() => {
     live.current = true;

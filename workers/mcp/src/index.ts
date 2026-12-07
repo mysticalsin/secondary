@@ -1,6 +1,7 @@
 import OAuthProvider, { type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler } from "agents/mcp";
 import { hostOf } from "../../../packages/contracts/src/agent-host.ts";
+import { isEmailAllowed } from "./access.ts";
 import { writeAudit } from "./audit.ts";
 import { authorizeHandler } from "./authorize.ts";
 import {
@@ -44,7 +45,7 @@ const mcpApi: ExportedHandlerWithFetch<Env> = {
   async fetch(request, env, rawCtx) {
     const ctx = rawCtx as unknown as OAuthResourceContext<AuthProps>;
     const props = ctx.props;
-    if (!props?.userId || !props.email || !ctx.auth.clientId) {
+    if (!props?.userId || !props.email || !ctx.auth.clientId || !isEmailAllowed(env, props.email)) {
       return new Response("Forbidden", { status: 403 });
     }
     // Kill switch (central, in the API). Checked before any tool runs.

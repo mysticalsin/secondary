@@ -95,9 +95,32 @@ export interface CoachRow {
   appliedAt: number | null;
 }
 
+export interface GapRow {
+  id: string;
+  question: string;
+  hits: number;
+  firstAt: number;
+  lastAt: number;
+  status: "open" | "started" | "dismissed";
+  pageId: string | null;
+}
+
+export interface TrashRow {
+  id: string;
+  type: string;
+  title: string;
+  summary: string;
+  markdown: string;
+  revision: number;
+  updatedAt: number;
+}
+
 const isoDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const MAX_GAPS = 200;
 
 export abstract class BrainBase extends WikiBase {
+  private readonly insightCache = new Map<string, InsightRaw>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -111,6 +134,12 @@ export abstract class BrainBase extends WikiBase {
         CREATE TABLE IF NOT EXISTS brain_coach (
           id TEXT PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL,
           expires_at INTEGER NOT NULL, applied_at INTEGER);
+        CREATE TABLE IF NOT EXISTS wiki_gaps (
+          id TEXT PRIMARY KEY, question TEXT NOT NULL, normalized TEXT NOT NULL UNIQUE,
+          hits INTEGER NOT NULL DEFAULT 1, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'started', 'dismissed')),
+          page_id TEXT, resolved_by TEXT, resolved_at INTEGER);
+        CREATE INDEX IF NOT EXISTS wiki_gaps_status ON wiki_gaps (status, hits DESC, last_at DESC);
       `);
       const cols = this.sql.exec("PRAGMA table_info(wiki_page_revisions)").toArray();
       for (const [name, type] of [
@@ -282,6 +311,67 @@ export abstract class BrainBase extends WikiBase {
     return out;
   }
 
+  /** Recent published page revisions with surrounding diff context and prevHidden flag for visual diffs. */
+  brainRecentChangesWithContext(
+    since: number,
+    limit: number,
+  ): (ChangeRow & { prevHidden: boolean; prevRevision: number | null; origin: string })[] {
+    const cap = Math.max(1, Math.min(60, limit));
+    const rows = this.sql
+      .exec(
+        `SELECT r.page_id AS page_id, r.revision AS revision, r.title AS title, r.markdown AS markdown,
+                r.actor AS actor, r.at AS at, p.type AS type, p.origin AS origin
+         FROM wiki_page_revisions r
+         JOIN wiki_pages p ON p.id = r.page_id AND p.status = 'published' AND p.type != 'journal'
+         WHERE r.at >= ? AND r.hidden_at IS NULL
+         ORDER BY r.at DESC, r.revision DESC
+         LIMIT ?`,
+        since,
+        cap,
+      )
+      .toArray();
+    const out: (ChangeRow & {
+      prevHidden: boolean;
+      prevRevision: number | null;
+      origin: string;
+    })[] = [];
+    for (const cur of rows) {
+      const id = cur.page_id as string;
+      const rev = cur.revision as number;
+      const prev = this.sql
+        .exec(
+          "SELECT revision, markdown, hidden_at FROM wiki_page_revisions WHERE page_id = ? AND revision < ? ORDER BY revision DESC LIMIT 1",
+          id,
+          rev,
+        )
+        .toArray()[0];
+      const fullDiff = lineDiff(prev ? (prev.markdown as string) : null, cur.markdown as string);
+      const keepIdx = new Set<number>();
+      for (let i = 0; i < fullDiff.length; i++) {
+        if (fullDiff[i]?.type !== "same") {
+          for (let j = Math.max(0, i - 2); j <= Math.min(fullDiff.length - 1, i + 2); j++) {
+            keepIdx.add(j);
+          }
+        }
+      }
+      const compact = fullDiff.filter((_, i) => keepIdx.has(i)).slice(0, 240);
+      out.push({
+        pageId: id,
+        title: cur.title as string,
+        type: cur.type as string,
+        origin: (cur.origin as string) || "human",
+        revision: rev,
+        prevRevision: prev ? (prev.revision as number) : null,
+        prevHidden: prev ? prev.hidden_at != null : false,
+        at: cur.at as number,
+        actor: (cur.actor as string | null) ?? null,
+        change: prev ? "updated" : "new",
+        diff: compact,
+      });
+    }
+    return out;
+  }
+
   // ---- insights (raw aggregates; the API filters them to what the caller may read) ----
 
   /**
@@ -296,6 +386,20 @@ export abstract class BrainBase extends WikiBase {
     citedIds: string[],
     light = false,
   ): InsightRaw {
+    const wm = this.sql
+      .exec(
+        `SELECT
+           COALESCE((SELECT MAX(updated_at) FROM wiki_pages), 0) AS p,
+           COALESCE((SELECT MAX(updated_at) FROM items), 0) AS i,
+           COALESCE((SELECT MAX(at) FROM wiki_log), 0) AS l,
+           COALESCE((SELECT COUNT(*) FROM wiki_pages), 0) AS pc`,
+      )
+      .one();
+    const citedKey = light ? "" : [...new Set(citedIds)].sort().join(",");
+    const cacheKey = `${wm.p}:${wm.i}:${wm.l}:${wm.pc}|${since}|${historyFrom}|${light ? 1 : 0}|${citedKey}`;
+    const hit = this.insightCache.get(cacheKey);
+    if (hit) return hit;
+
     const revisions = this.sql
       .exec(
         `SELECT r.page_id AS page_id, r.at AS at FROM wiki_page_revisions r
@@ -305,8 +409,8 @@ export abstract class BrainBase extends WikiBase {
       )
       .toArray()
       .map((r) => ({ pageId: r.page_id as string, at: r.at as number }));
-    if (light)
-      return {
+    if (light) {
+      const res: InsightRaw = {
         revisions,
         proposals: [],
         ingested: [],
@@ -315,6 +419,10 @@ export abstract class BrainBase extends WikiBase {
         sourceKinds: {},
         provenance: {},
       };
+      if (this.insightCache.size >= 8) this.insightCache.clear();
+      this.insightCache.set(cacheKey, res);
+      return res;
+    }
     const proposals = this.sql
       .exec(
         `SELECT i.id AS id, i.kind AS kind, i.status AS status, i.created_at AS created_at,
@@ -397,7 +505,18 @@ export abstract class BrainBase extends WikiBase {
       if (t.includes("agent")) provenance[r.page_id as string] = "agents";
       else if (t.startsWith("imported")) provenance[r.page_id as string] = "import";
     }
-    return { revisions, proposals, ingested, promotions, facts, sourceKinds, provenance };
+    const res: InsightRaw = {
+      revisions,
+      proposals,
+      ingested,
+      promotions,
+      facts,
+      sourceKinds,
+      provenance,
+    };
+    if (this.insightCache.size >= 8) this.insightCache.clear();
+    this.insightCache.set(cacheKey, res);
+    return res;
   }
 
   // ---- business field values ----
@@ -710,6 +829,165 @@ export abstract class BrainBase extends WikiBase {
   brainCitedBy(pageId: string): string[] {
     const p = this.pageById(pageId);
     return p ? citationsOf(p.markdown) : [];
+  }
+
+  // ---- Knowledge Gaps (real unanswered queries captured after R-110 check) ----
+
+  gapRecord(question: string, now: number): GapRow {
+    const clean = question.replace(/\s+/g, " ").trim().slice(0, 200);
+    const normalized = clean
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const existing = this.sql
+      .exec("SELECT * FROM wiki_gaps WHERE normalized = ?", normalized)
+      .toArray()[0];
+    if (existing) {
+      const nextHits = (existing.hits as number) + 1;
+      this.sql.exec(
+        "UPDATE wiki_gaps SET hits = ?, last_at = ?, status = CASE WHEN status = 'dismissed' THEN 'open' ELSE status END WHERE id = ?",
+        nextHits,
+        now,
+        existing.id as string,
+      );
+      return {
+        id: existing.id as string,
+        question: existing.question as string,
+        hits: nextHits,
+        firstAt: existing.first_at as number,
+        lastAt: now,
+        status: existing.status === "dismissed" ? "open" : (existing.status as GapRow["status"]),
+        pageId: (existing.page_id as string | null) ?? null,
+      };
+    }
+    const id = `gap_${[...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+    this.sql.exec(
+      "INSERT INTO wiki_gaps (id, question, normalized, hits, first_at, last_at, status) VALUES (?, ?, ?, 1, ?, ?, 'open')",
+      id,
+      clean,
+      normalized,
+      now,
+      now,
+    );
+    // Keep table bounded by evicting oldest low-hit gaps if over cap.
+    this.sql.exec(
+      `DELETE FROM wiki_gaps WHERE id NOT IN (SELECT id FROM wiki_gaps ORDER BY hits DESC, last_at DESC LIMIT ?)`,
+      MAX_GAPS,
+    );
+    return {
+      id,
+      question: clean,
+      hits: 1,
+      firstAt: now,
+      lastAt: now,
+      status: "open",
+      pageId: null,
+    };
+  }
+
+  gapList(status: "open" | "all" = "open", limit = 50): GapRow[] {
+    const q =
+      status === "open"
+        ? this.sql.exec(
+            "SELECT * FROM wiki_gaps WHERE status = 'open' ORDER BY hits DESC, last_at DESC LIMIT ?",
+            Math.min(limit, MAX_GAPS),
+          )
+        : this.sql.exec(
+            "SELECT * FROM wiki_gaps ORDER BY status ASC, hits DESC, last_at DESC LIMIT ?",
+            Math.min(limit, MAX_GAPS),
+          );
+    return q.toArray().map((r) => ({
+      id: r.id as string,
+      question: r.question as string,
+      hits: r.hits as number,
+      firstAt: r.first_at as number,
+      lastAt: r.last_at as number,
+      status: r.status as GapRow["status"],
+      pageId: (r.page_id as string | null) ?? null,
+    }));
+  }
+
+  gapResolve(
+    id: string,
+    status: "started" | "dismissed",
+    actor: string,
+    now: number,
+    pageId?: string,
+  ): boolean {
+    const rows = this.sql
+      .exec(
+        "UPDATE wiki_gaps SET status = ?, page_id = COALESCE(?, page_id), resolved_by = ?, resolved_at = ? WHERE id = ? RETURNING id",
+        status,
+        pageId ?? null,
+        actor,
+        now,
+        id,
+      )
+      .toArray();
+    if (rows.length > 0) {
+      this.wikiLogAppend(actor, `gap.${status}`, { id, ...(pageId ? { pageId } : {}) }, now);
+    }
+    return rows.length > 0;
+  }
+
+  // ---- Trash (archived pages list + restore) ----
+
+  brainTrash(limit = 100): TrashRow[] {
+    return this.sql
+      .exec(
+        "SELECT id, type, title, summary, markdown, revision, updated_at FROM wiki_pages WHERE status = 'archived' ORDER BY updated_at DESC LIMIT ?",
+        Math.min(limit, 200),
+      )
+      .toArray()
+      .map((r) => ({
+        id: r.id as string,
+        type: r.type as string,
+        title: r.title as string,
+        summary: r.summary as string,
+        markdown: r.markdown as string,
+        revision: r.revision as number,
+        updatedAt: r.updated_at as number,
+      }));
+  }
+
+  brainRestoreArchived(
+    pageId: string,
+    actor: string,
+    now: number,
+  ): { ok: true; revision: number } | BrainFail {
+    const page = this.pageById(pageId);
+    if (page?.status !== "archived") return fail("not_found", "Archived page not found");
+    const nextRev = page.revision + 1;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec(
+        "UPDATE wiki_pages SET status = 'published', revision = ?, updated_at = ? WHERE id = ?",
+        nextRev,
+        now,
+        pageId,
+      );
+      this.sql.exec("DELETE FROM wiki_fts WHERE id = ?", pageId);
+      this.sql.exec(
+        "INSERT INTO wiki_fts (title, summary, body, id) VALUES (?, ?, ?, ?)",
+        page.title,
+        page.summary,
+        page.markdown,
+        pageId,
+      );
+      this.sql.exec(
+        "INSERT INTO wiki_page_revisions (page_id, revision, title, markdown, actor, at, proposal_id) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        pageId,
+        nextRev,
+        page.title,
+        page.markdown,
+        actor,
+        now,
+      );
+      this.wikiLogAppend(actor, "page.restored", { pageId, revision: nextRev }, now);
+    });
+    return { ok: true, revision: nextRev };
   }
 }
 

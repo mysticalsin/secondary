@@ -1,5 +1,6 @@
 // Français. Doit définir chaque clé de en.ts (le compilateur le vérifie).
 import type { en } from "./en";
+import { entFr } from "./enterprise";
 import { ux2Fr } from "./ux2";
 import { v3Fr } from "./v3";
 import { v4Fr } from "./v4";
@@ -7,6 +8,7 @@ import { v5Fr } from "./v5";
 import { v6Fr } from "./v6";
 
 export const fr: Record<keyof typeof en, string> = {
+  ...entFr,
   ...v4Fr,
   ...v5Fr,
   ...v6Fr,

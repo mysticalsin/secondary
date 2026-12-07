@@ -167,6 +167,8 @@ shared_secret AUDIT_KEY_ERASE audit api
 single_secret api PSEUDONYM_KEY
 # Signs the proof of a generated brief. Held by the api alone, never by mcp (N-04).
 single_secret api BRIEF_PROOF_KEY
+# Encrypts stored credentials for external MCP connectors (AES-GCM-256). Held by api alone.
+single_secret api MCP_CRED_KEY
 single_secret ops OPS_ADMIN_KEY
 if [ "$TARGET" = "dev" ]; then single_secret api SEED_TOKEN; fi
 

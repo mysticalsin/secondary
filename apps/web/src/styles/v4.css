@@ -33,14 +33,6 @@ h3 {
   height: 100%;
   min-height: 0;
 }
-.v4app.collapsed {
-  grid-template-columns: 0 minmax(0, 1fr);
-}
-.v4app.collapsed .side {
-  visibility: hidden;
-  overflow: hidden;
-  border-right: 0;
-}
 .side {
   background: var(--sidebar);
   border-right: 1px solid var(--line);
@@ -48,6 +40,14 @@ h3 {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+}
+.v4app.collapsed {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.v4app.collapsed .side {
+  visibility: hidden;
+  overflow: hidden;
+  border-right: 0;
 }
 .side-head {
   height: 58px;
@@ -180,9 +180,11 @@ h3 {
   padding: 5px 8px;
   color: var(--ink-2);
 }
+.chev,
 .srow .chev {
   transition: transform var(--dur) var(--ease);
 }
+.chev.down,
 .srow[aria-expanded="true"] .chev {
   transform: rotate(90deg);
 }
@@ -688,9 +690,6 @@ h3 {
 .contents-sec {
   margin-top: 28px;
 }
-.contents-sec .sec-head h2 {
-  font-size: 22px;
-}
 .filters4 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) repeat(3, auto);
@@ -734,12 +733,6 @@ ul.contents {
 }
 .chev-btn:hover {
   background: var(--hover);
-}
-.chev {
-  transition: transform var(--dur) var(--ease);
-}
-.chev.down {
-  transform: rotate(90deg);
 }
 .spacer {
   width: 24px;
@@ -1172,6 +1165,9 @@ ul.contents {
   font-size: 16px;
   margin-bottom: 4px;
 }
+.contents-sec .sec-head h2 {
+  font-size: 22px;
+}
 .bgrid {
   list-style: none;
   padding: 0;
@@ -1486,9 +1482,9 @@ ul.contents {
 .agline {
   margin: 0 0 12px;
 }
-.agline code,
+code,
 .copybox pre,
-code {
+.agline code {
   font-family: var(--mono);
   font-size: 13px;
 }

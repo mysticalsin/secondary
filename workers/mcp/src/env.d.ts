@@ -17,6 +17,8 @@ interface Env {
   OAUTH_AUTHORIZE_PER_MIN?: string;
   /** Test seam: how long the kill switch answer is cached, in ms. Default 5000. */
   SWITCH_CACHE_MS?: string;
+  /** Secret/Var. Optional comma-separated allowlist of emails permitted to authorize or call MCP tools. */
+  ALLOWED_EMAILS?: string;
   /** Injected by OAuthProvider into the default handler. */
   OAUTH_PROVIDER: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
 }
@@ -26,6 +28,7 @@ declare namespace Cloudflare {
     INTERNAL_HMAC_KID?: string;
     AUDIT_KEY_MCP?: string;
     SWITCH_CACHE_MS?: string;
+    ALLOWED_EMAILS?: string;
     OAUTH_PROVIDER: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
   }
 }

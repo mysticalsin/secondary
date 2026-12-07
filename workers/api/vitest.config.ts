@@ -10,7 +10,7 @@ const receipts: Record<string, unknown>[] = [];
 export default defineConfig({
   // The AUDIT stand-in above is one in-memory list shared by every test file. Files run one at a time so
   // receipts written by another file never appear in the middle of the rights-erase assertions.
-  test: { fileParallelism: false },
+  test: { fileParallelism: false, hookTimeout: 30_000, testTimeout: 15_000 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },

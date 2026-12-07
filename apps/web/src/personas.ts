@@ -1,17 +1,16 @@
-// Dev-only demo personas (role ids from packages/policy). Shown only when the API reports env=dev.
+// Role display labels for principals and governance views.
 export const PERSONAS: { id: string; label: string }[] = [
   { id: "ceo", label: "CEO" },
   { id: "head_bid", label: "Head of Bid & Pre-sales" },
-  { id: "acme_lead", label: "Account lead, Acme" },
-  { id: "consultant", label: "Consultant, Delivery" },
-  { id: "reviewer", label: "Knowledge reviewer" },
-  { id: "platform_admin", label: "Platform admin" },
+  { id: "acme_lead", label: "Account Lead" },
+  { id: "consultant", label: "Delivery Consultant" },
+  { id: "reviewer", label: "Knowledge Reviewer" },
+  { id: "platform_admin", label: "Platform Admin" },
   { id: "auditor", label: "Auditor" },
 ];
 
 /**
- * Authors come back as principal ids: u_head_bid for a seeded persona, u_head_bid_<hash> for a dev
- * tester who picked that persona. Show the role label when the id names a persona.
+ * Resolve a principal id into a readable role or user label for UI displays.
  */
 export function whoIs(
   principalId: string,

@@ -85,6 +85,7 @@ export const WIKI_TABLES = [
   "brain_members",
   "brain_fields",
   "brain_coach",
+  "wiki_gaps",
 ] as const;
 
 /** A record tagged "contacts" in an account is gated by the account's Contacts subspace, not the account. */
@@ -315,6 +316,32 @@ export abstract class WikiBase extends DurableObject<Env> {
       if (!ran.length) break;
     }
     return { created, pages: this.wikiPages().length };
+  }
+
+  /**
+   * Dev-only idempotent revision seed: appends a realistic second Markdown revision (origin "seed")
+   * ONLY when the target page exists, is seed-authored, and is still at revision 1. Never touches
+   * human pages and refuses outside ENVIRONMENT=dev.
+   */
+  wikiSeedRevision(
+    pageId: string,
+    markdown: string,
+    actor: string,
+    at: number,
+  ): { updated: boolean; revision: number } {
+    if (this.env.ENVIRONMENT !== "dev") return { updated: false, revision: 0 };
+    const cur = this.pageById(pageId);
+    if (cur?.status !== "published" || cur.origin !== "seed" || cur.revision !== 1) {
+      return { updated: false, revision: cur?.revision ?? 0 };
+    }
+    const changed = this.savePage(
+      { id: cur.id, type: cur.type, title: cur.title, markdown },
+      actor,
+      null,
+      at,
+      "seed",
+    );
+    return { updated: changed, revision: changed ? 2 : cur.revision };
   }
 
   wikiMeta(): {

@@ -202,7 +202,7 @@ export function DotConstellation({
 
   const at = (e: PointerEvent<SVGSVGElement>): number => {
     const box = svgRef.current?.getBoundingClientRect();
-    if (!box || !box.width) return -1;
+    if (!box?.width) return -1;
     const k = CANVAS.w / box.width;
     return nearest(grid, g.placed, (e.clientX - box.left) * k, (e.clientY - box.top) * k, 7);
   };

@@ -1,8 +1,7 @@
 // The My Agent stream client: POST /v1/agent/turn, read the server-sent events (meta, line,
-// dropped, usage, done, error) and hand each one to the caller as it arrives. In the dev mock the
-// response comes from src/mock/agent.ts instead of the network; the parsing is the same.
+// dropped, usage, done, error) and hand each one to the caller as it arrives.
 import type { TurnRequestValue } from "@secondary/contracts/agent-ui";
-import { ApiError, getPersona, MOCK } from "../api";
+import { ApiError } from "../api";
 
 export type TurnBody = TurnRequestValue;
 
@@ -109,19 +108,12 @@ export function dispatch(ev: SseEvent, h: TurnEvents): void {
 }
 
 async function open(body: TurnBody, signal: AbortSignal): Promise<Response> {
-  const persona = getPersona();
-  if (MOCK) {
-    const { agentTurnResponse } = await import("../mock/agent");
-    return agentTurnResponse(body, persona, signal);
-  }
-  const headers: Record<string, string> = {
-    Accept: "text/event-stream",
-    "Content-Type": "application/json",
-  };
-  if (persona) headers["X-Demo-Persona"] = persona;
   return fetch("/v1/agent/turn", {
     method: "POST",
-    headers,
+    headers: {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(body),
     credentials: "same-origin",
     signal,

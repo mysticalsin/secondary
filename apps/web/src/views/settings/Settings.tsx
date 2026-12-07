@@ -15,6 +15,7 @@ import { AgentsSection } from "../brains/Agents";
 import { v3 } from "../brains/api";
 import { PilotPage } from "../brains/Pilot";
 import { Usage } from "../usage/Usage";
+import { OperateSection, RulesSection, WorkspacesSection } from "./EnterpriseAdmin";
 
 const AgentSettingsSection = lazy(() => import("../../agent/SettingsSection"));
 
@@ -293,6 +294,9 @@ export function Settings() {
     { to: "agent-settings", label: "v6.settings" },
     { to: "usage", label: "v4.settings.usage", gap: true },
     { to: "members", label: "v4.settings.members", admin: true, gap: true },
+    { to: "workspaces", label: "ent.settings.workspaces", admin: true },
+    { to: "rules", label: "ent.settings.rules", admin: true },
+    { to: "operate", label: "ent.settings.operate", admin: true },
     { to: "pilot", label: "v4.settings.pilot", admin: true },
     { to: "journal", label: "v4.settings.journal" },
   ];
@@ -330,6 +334,9 @@ export function Settings() {
             />
             <Route path="usage" element={<Usage />} />
             <Route path="members" element={guard(<Admin />)} />
+            <Route path="workspaces" element={guard(<WorkspacesSection />)} />
+            <Route path="rules" element={guard(<RulesSection />)} />
+            <Route path="operate" element={guard(<OperateSection />)} />
             <Route path="pilot" element={guard(<PilotPage />)} />
             <Route path="journal" element={<Journal />} />
             <Route path="*" element={<Navigate to="/settings/profile" replace />} />
