@@ -17,20 +17,28 @@ import {
   HelpCircle,
   LayoutGrid,
   Plug,
+  RefreshCw,
   Scale,
   ShieldCheck,
+  Wrench,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
+import { ApiError } from "../api";
 import { useI18n } from "../i18n";
 import { InsightCard, TwinTable } from "../insights/InsightCard";
 import { brainLink, pageLink } from "../lib/links";
+import { swrInvalidate } from "../lib/swr";
 import { ago } from "../lib/time";
+import { useApp } from "../state";
 import { ux2 } from "../uxv2/api";
+import { memoryApi } from "../views/mcp/api";
 import {
   adaptiveHomeApi,
   cached,
+  clearResolveCache,
   leafKeys,
+  type MemoryRemediationStep,
   type RadarSeries,
   type Resolved,
   useResolved,
@@ -368,7 +376,7 @@ export function KnowledgeGapsLeaf({
                 </p>
               </div>
               <div className="ag-feed-side">
-                <Link className="icard-btn" to={`${brainLink(g.brainId)}?tab=gaps`}>
+                <Link className="btn soft sm" to={`${brainLink(g.brainId)}?tab=gaps`}>
                   {t("ent.genui.gaps.capture")}
                 </Link>
               </div>
@@ -630,7 +638,7 @@ export function ActionQueueLeaf({
               </div>
               <div className="ag-feed-side">
                 {a.ageAt ? <span className="ag-age">{ago(a.ageAt)}</span> : null}
-                <Link className="icard-btn" to={a.href}>
+                <Link className="btn soft sm" to={a.href}>
                   {t("ent.genui.actions.open")}
                 </Link>
               </div>
@@ -823,19 +831,155 @@ export function MemoryPulseLeaf({
   h: LeafHelpers;
 }) {
   const { t } = useI18n();
+  const { say } = useApp();
   const limit = p.limit ?? 8;
   const res = useResolved(leafKeys.memoryPulse(p.brain, limit), () =>
     adaptiveHomeApi.memoryPulse(p.brain, limit),
   );
-  return h.renderLeaf(res, (d) =>
-    h.renderFrame({
+  const [busyStep, setBusyStep] = useState<string | null>(null);
+
+  const runRemediation = async (step: MemoryRemediationStep) => {
+    if (busyStep || step.actionType !== "consolidate") return;
+    setBusyStep(step.id);
+    try {
+      const out = await memoryApi.consolidate(step.brainId);
+      clearResolveCache();
+      swrInvalidate();
+      say(
+        `Consolidated ${out.unitsProcessed} memories in ${step.brainName}: ${out.observationsCreated} observations created.`,
+      );
+      res.retry();
+    } catch (ex) {
+      say(ex instanceof ApiError ? ex.reason : "Could not run memory consolidation.");
+    } finally {
+      setBusyStep(null);
+    }
+  };
+
+  return h.renderLeaf(res, (d) => {
+    const health = d.health;
+    const plan = d.remediationPlan ?? [];
+    const healthTone =
+      !health || health.status === "healthy"
+        ? "good"
+        : health.status === "degraded"
+          ? "warn"
+          : "bad";
+    const healthLabel =
+      !health || health.status === "healthy"
+        ? "Healthy"
+        : health.status === "degraded"
+          ? "Needs attention"
+          : "Low health";
+
+    return h.renderFrame({
       icon: <Brain size={20} />,
       title: "Living Memory & Mental Models",
-      summary: `${d.totals.mentalModels} mental models, ${d.totals.observations} observations, ${d.totals.memories} memories`,
+      summary: health
+        ? `Memory health ${health.score}% (${healthLabel}) · ${d.totals.mentalModels} mental models, ${d.totals.observations} observations, ${d.totals.memories} facts`
+        : `${d.totals.mentalModels} mental models, ${d.totals.observations} observations, ${d.totals.memories} memories`,
       testId: "agent-memory-pulse",
       chart: (
         <div className="ag-mem-pulse">
-          <div className="ag-status-strip" style={{ marginBottom: 10 }}>
+          {health ? (
+            <div
+              className={`mem-health-panel tone-${healthTone}`}
+              data-testid="memory-health-panel"
+            >
+              <div className="mem-health-head">
+                <div className="mem-health-score-wrap">
+                  <span className={`mem-health-score tabular-nums tone-${healthTone}`}>
+                    {health.score}%
+                  </span>
+                  <div>
+                    <strong className="mem-health-title">Memory Health · {healthLabel}</strong>
+                    <p className="mem-health-sub">
+                      {health.score < health.threshold
+                        ? `Below ${health.threshold}% threshold. Follow the remediation plan below to restore recall trust.`
+                        : health.issues.unresolvedConflicts > 0
+                          ? `${health.issues.unresolvedConflicts} unresolved truth conflict${health.issues.unresolvedConflicts === 1 ? "" : "s"} detected across admitted brains.`
+                          : "Memory consistency, consolidation, and coverage are on target."}
+                    </p>
+                  </div>
+                </div>
+                <span className={`ag-heat ${healthTone}`}>{healthLabel}</span>
+              </div>
+              <div className="mem-health-bars" role="group" aria-label="Memory health dimensions">
+                {(
+                  [
+                    ["Consistency", health.breakdown.consistency],
+                    ["Consolidation", health.breakdown.consolidation],
+                    ["Corroboration", health.breakdown.corroboration],
+                    ["Coverage", health.breakdown.coverage],
+                  ] as const
+                ).map(([lbl, val]) => (
+                  <div key={lbl} className="mem-hb-item">
+                    <div className="mem-hb-top">
+                      <span>{lbl}</span>
+                      <span className="tabular-nums">{val}%</span>
+                    </div>
+                    <div className="mem-hb-track" aria-hidden>
+                      <div
+                        className={`mem-hb-fill ${heatTone(val)}`}
+                        style={{ width: `${Math.max(4, val)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {health?.needsRemediation && plan.length > 0 ? (
+            <div
+              className={`mem-rem-box tone-${healthTone}`}
+              data-testid="memory-remediation-plan"
+              role="region"
+              aria-label="Memory remediation plan"
+            >
+              <div className="mem-rem-head">
+                <div className="mem-rem-title">
+                  <Wrench size={14} aria-hidden />
+                  <strong>
+                    Memory Remediation Plan ({plan.length} step{plan.length === 1 ? "" : "s"})
+                  </strong>
+                </div>
+                <span className="ag-age tabular-nums">Target: {health.threshold}%+</span>
+              </div>
+              <ol className="mem-rem-list">
+                {plan.slice(0, 4).map((step) => (
+                  <li key={step.id} className="mem-rem-row">
+                    <div className="mem-rem-body">
+                      <div className="mem-rem-line">
+                        <span className={`mem-rem-pri pri-${step.priority}`}>{step.priority}</span>
+                        <strong>{step.title}</strong>
+                        <span className="mem-rem-gain tabular-nums">+{step.impactPts} pts</span>
+                      </div>
+                      <p className="ag-feed-sum">{step.reason}</p>
+                    </div>
+                    {step.actionType === "consolidate" ? (
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        disabled={busyStep !== null}
+                        onClick={() => void runRemediation(step)}
+                        data-testid={`rem-consolidate-${step.brainId}`}
+                      >
+                        <RefreshCw size={12} aria-hidden />{" "}
+                        {busyStep === step.id ? "Running..." : step.actionLabel}
+                      </button>
+                    ) : (
+                      <Link className="btn soft sm" to={step.href}>
+                        {step.actionLabel} <ArrowUpRight size={12} aria-hidden />
+                      </Link>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+
+          <div className="ag-status-strip ag-strip-compact">
             <div className="ag-pill accent">
               <span className="ag-pill-v tabular-nums">{d.totals.mentalModels}</span>
               <span className="ag-pill-l">Mental models</span>
@@ -846,16 +990,17 @@ export function MemoryPulseLeaf({
             </div>
             <div className="ag-pill">
               <span className="ag-pill-v tabular-nums">{d.totals.memories}</span>
-              <span className="ag-pill-l">Facts & events</span>
+              <span className="ag-pill-l">Facts &amp; events</span>
             </div>
             <div className="ag-pill">
               <span className="ag-pill-v tabular-nums">{d.totals.entities}</span>
               <span className="ag-pill-l">Entities</span>
             </div>
           </div>
+
           {d.items.length ? (
             <ul className="ag-feed-list">
-              {d.items.map((item) => (
+              {d.items.slice(0, 4).map((item) => (
                 <li key={item.id} className="ag-feed-item">
                   <div className="ag-feed-top">
                     <span className="ag-badge">{item.bankType.replace("_", " ")}</span>
@@ -892,8 +1037,8 @@ export function MemoryPulseLeaf({
           ])}
         />
       ),
-    }),
-  );
+    });
+  });
 }
 
 // ---- 12. ExcomBrief (Executive Committee BLUF Decision Intelligence) ----
@@ -918,7 +1063,7 @@ export function ExcomBriefLeaf({
       testId: "agent-excom-brief",
       chart: (
         <div className="ag-excom-leaf">
-          <div className="ag-status-strip" style={{ marginBottom: 10 }}>
+          <div className="ag-status-strip ag-strip-compact">
             <div className={`ag-pill ${d.kpis.portfolioHealth >= 75 ? "good" : "warn"}`}>
               <span className="ag-pill-v tabular-nums">{d.kpis.portfolioHealth}%</span>
               <span className="ag-pill-l">Portfolio health</span>

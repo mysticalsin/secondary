@@ -28,11 +28,13 @@ import {
 import { DAY, TEMPLATES } from "../brains/model.ts";
 import type { Brain } from "../brains/open.ts";
 import { SKIP_TYPES, seeBrains } from "../brains/shared.ts";
+import { mapBatchedSettled } from "../lib/batch.ts";
 import {
   authorizedMcpConnections,
   authorizedRecipesAndLogsForConnection,
   presentConnection,
 } from "../mcp-hub/routes.ts";
+import { filterReadableUnits } from "../memory/routes.ts";
 import type { AppEnv } from "../types.ts";
 import { bad, type C, notFound, sess } from "../ux/util.ts";
 import { canGlobal, filterMarkdown, readableMany } from "../wiki/routes.ts";
@@ -1099,8 +1101,32 @@ export function agentDataRoutes(): Hono<AppEnv> {
   return r;
 }
 
+const MEMORY_PRIORITY_IDS = [
+  "core",
+  "c_bid",
+  "c_sales",
+  "a_acme",
+  "c_delivery",
+  "c_eng",
+  "d_af",
+  "d_hr",
+  "d_it",
+  "d_sia",
+  "d_lbc",
+  "d_eleven",
+  "d_mkt",
+  "d_sus",
+];
+
 async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number) {
-  const scope = brains.slice(0, 8);
+  const rankOf = (id: string) => {
+    const idx = MEMORY_PRIORITY_IDS.indexOf(id);
+    return idx === -1 ? (id === "me" ? 500 : 100) : idx;
+  };
+  const scope = [...brains]
+    .sort((a, z) => rankOf(a.param) - rankOf(z.param) || a.label.localeCompare(z.label))
+    .slice(0, 14);
+
   const totals = {
     mentalModels: 0,
     observations: 0,
@@ -1108,6 +1134,7 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
     entities: 0,
     directives: 0,
   };
+
   const items: {
     id: string;
     brainId: string;
@@ -1121,32 +1148,121 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
     entities: string[];
   }[] = [];
 
-  await Promise.all(
-    scope.map(async (b) => {
-      const [stats, rawUnits] = await Promise.all([
-        b.stub.memStats().catch(() => null),
-        b.stub.memList({ limit: 24 }).catch(() => []),
-      ]);
-      if (stats) {
-        totals.mentalModels += stats.counts.mental_model;
-        totals.observations += stats.counts.observation;
-        totals.memories += stats.counts.world + stats.counts.experience;
-        totals.entities += stats.entities;
-        totals.directives += stats.counts.directive;
-      }
-      if (!rawUnits.length) return;
-      const allSrc = [...new Set(rawUnits.flatMap((u) => u.sourceIds))];
-      const [ok] = allSrc.length
-        ? await readableMany(c, [
-            { w: { view: b.view, personal: b.personal, stub: b.stub }, ids: allSrc },
-          ])
-        : [new Map<string, unknown>()];
-      for (const u of rawUnits) {
-        if (!b.personal) {
-          const node = b.view.nodes.get(u.gateNodeId);
-          if (node?.level !== "content") continue;
+  interface RemediationStep {
+    id: string;
+    priority: "critical" | "high" | "medium";
+    category: "conflicts" | "consolidate" | "corroborate" | "directives" | "gaps" | "bootstrap";
+    title: string;
+    reason: string;
+    impactPts: number;
+    brainId: string;
+    brainName: string;
+    actionLabel: string;
+    actionType: "consolidate" | "link";
+    href: string;
+  }
+
+  let unresolvedConflicts = 0;
+  let unconsolidatedBrains = 0;
+  let uncorroboratedFacts = 0;
+  let missingDirectivesBrains = 0;
+  let openGaps = 0;
+  let emptyMemoryBrains = 0;
+  let activeMemoryBrains = 0;
+  let consolidatedBrains = 0;
+  let activeFactCount = 0;
+
+  const steps: RemediationStep[] = [];
+
+  await mapBatchedSettled(
+    scope,
+    8,
+    async (b) => {
+      const bundle = await b.stub.brainMemoryHealthBundle(24);
+      const stats = bundle.stats;
+      const rawUnits = bundle.units;
+      const rawConflicts = bundle.conflicts;
+      const gaps = bundle.gaps;
+
+      const memCount = stats.counts.world + stats.counts.experience;
+      totals.mentalModels += stats.counts.mental_model;
+      totals.observations += stats.counts.observation;
+      totals.memories += memCount;
+      totals.entities += stats.entities;
+      totals.directives += stats.counts.directive;
+      openGaps += gaps.length;
+
+      // Source-ACL filter every memory unit & conflict pair strictly for this caller
+      const safeUnits = await filterReadableUnits(c, b, rawUnits);
+      const conflictUnits = rawConflicts.flatMap((pair) => [pair.newer, pair.older]);
+      const safeConflictUnits = conflictUnits.length
+        ? await filterReadableUnits(c, b, conflictUnits)
+        : [];
+      const okConflictIds = new Set(safeConflictUnits.map((u) => u.id));
+      const safeConflicts = rawConflicts.filter(
+        (pair) => okConflictIds.has(pair.newer.id) && okConflictIds.has(pair.older.id),
+      );
+      unresolvedConflicts += safeConflicts.length;
+
+      if (memCount > 0) {
+        activeMemoryBrains++;
+        if (stats.counts.observation > 0 || stats.counts.mental_model > 0) {
+          consolidatedBrains++;
         }
-        if (u.sourceIds.length && !u.sourceIds.every((sid) => ok?.has(sid))) continue;
+      } else if (!b.personal) {
+        emptyMemoryBrains++;
+      }
+
+      const needsConsolidation =
+        memCount >= 3 &&
+        (stats.counts.observation === 0 ||
+          (memCount >= 8 && stats.counts.observation * 4 < memCount));
+      if (needsConsolidation) {
+        unconsolidatedBrains++;
+        steps.push({
+          id: `rem:consolidate:${b.param}`,
+          priority: stats.counts.observation === 0 ? "high" : "medium",
+          category: "consolidate",
+          title: `Consolidate ${memCount} facts in ${b.label}`,
+          reason:
+            stats.counts.observation === 0
+              ? "Raw facts have no synthesized observations yet; consolidation links entities and raises recall accuracy."
+              : `Only ${stats.counts.observation} observation(s) cover ${memCount} retained facts.`,
+          impactPts: stats.counts.observation === 0 ? 12 : 7,
+          brainId: b.param,
+          brainName: b.label,
+          actionLabel: "Consolidate now",
+          actionType: "consolidate",
+          href: `/brains/${encodeURIComponent(b.param)}?tab=memory`,
+        });
+      }
+
+      if (safeConflicts.length > 0) {
+        const firstReason = safeConflicts[0]?.reason ?? "Conflicting numeric or policy claims";
+        steps.push({
+          id: `rem:conflicts:${b.param}`,
+          priority: "critical",
+          category: "conflicts",
+          title: `Resolve ${safeConflicts.length} truth conflict${safeConflicts.length === 1 ? "" : "s"} in ${b.label}`,
+          reason: `${firstReason}. Conflicting facts lower trust and cause contradictory answers.`,
+          impactPts: Math.min(24, safeConflicts.length * 10),
+          brainId: b.param,
+          brainName: b.label,
+          actionLabel: "Resolve conflicts",
+          actionType: "link",
+          href: `/brains/${encodeURIComponent(b.param)}?tab=memory`,
+        });
+      }
+
+      let brainWeakFacts = 0;
+      for (const u of safeUnits) {
+        if (u.bankType === "world" || u.bankType === "experience") {
+          activeFactCount++;
+          if (u.proofCount <= 1 && u.confidence < 0.78) {
+            uncorroboratedFacts++;
+            brainWeakFacts++;
+          }
+        }
         items.push({
           id: u.id,
           brainId: b.param,
@@ -1163,8 +1279,118 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
           entities: u.entities.slice(0, 4),
         });
       }
-    }),
+
+      if (brainWeakFacts > 0) {
+        steps.push({
+          id: `rem:corroborate:${b.param}`,
+          priority: brainWeakFacts >= 2 ? "high" : "medium",
+          category: "corroborate",
+          title: `Corroborate ${brainWeakFacts} single-source claim${brainWeakFacts === 1 ? "" : "s"} in ${b.label}`,
+          reason:
+            "Low-confidence claims rely on a single source and need verification or citations.",
+          impactPts: Math.min(12, brainWeakFacts * 5),
+          brainId: b.param,
+          brainName: b.label,
+          actionLabel: "Review claims",
+          actionType: "link",
+          href: `/brains/${encodeURIComponent(b.param)}?tab=memory`,
+        });
+      }
+
+      if (gaps.length >= 2) {
+        steps.push({
+          id: `rem:gaps:${b.param}`,
+          priority: gaps.length >= 3 ? "high" : "medium",
+          category: "gaps",
+          title: `Close ${gaps.length} unanswered knowledge gaps in ${b.label}`,
+          reason: `Top open question: "${gaps[0]?.question.slice(0, 96) ?? "Unanswered query"}"`,
+          impactPts: Math.min(10, gaps.length * 3),
+          brainId: b.param,
+          brainName: b.label,
+          actionLabel: "Fill gaps",
+          actionType: "link",
+          href: `/brains/${encodeURIComponent(b.param)}?tab=gaps`,
+        });
+      }
+
+      if (memCount >= 4 && stats.counts.directive === 0 && !b.personal) {
+        missingDirectivesBrains++;
+        steps.push({
+          id: `rem:directives:${b.param}`,
+          priority: "medium",
+          category: "directives",
+          title: `Add standing directive to ${b.label}`,
+          reason:
+            "Directives anchor AI answers and memory reflection to approved business guardrails.",
+          impactPts: 6,
+          brainId: b.param,
+          brainName: b.label,
+          actionLabel: "Add directive",
+          actionType: "link",
+          href: `/brains/${encodeURIComponent(b.param)}?tab=memory`,
+        });
+      }
+    },
+    "memory_pulse",
   );
+
+  // Compute 4-axis Memory Health score (0..100)
+  const consistency = Math.max(0, 100 - unresolvedConflicts * 12);
+  const consolidation =
+    activeMemoryBrains === 0
+      ? 40
+      : Math.min(
+          100,
+          Math.round((consolidatedBrains / activeMemoryBrains) * 85) +
+            (totals.mentalModels > 0 ? 15 : 0) -
+            Math.min(25, unconsolidatedBrains * 8),
+        );
+  const corroboration =
+    activeFactCount === 0
+      ? 50
+      : Math.max(25, Math.round(100 - (uncorroboratedFacts / activeFactCount) * 140));
+  const coverage = Math.max(
+    20,
+    100 -
+      Math.min(24, missingDirectivesBrains * 8) -
+      Math.min(30, openGaps * 2) -
+      Math.min(20, emptyMemoryBrains * 4),
+  );
+
+  const score = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(consistency * 0.35 + consolidation * 0.25 + corroboration * 0.2 + coverage * 0.2),
+    ),
+  );
+  const threshold = 75;
+  const status: "healthy" | "degraded" | "critical" =
+    score >= 80 ? "healthy" : score >= 55 ? "degraded" : "critical";
+  const needsRemediation = score < threshold || unresolvedConflicts > 0 || unconsolidatedBrains > 0;
+
+  if (totals.memories === 0 && scope[0]) {
+    steps.push({
+      id: `rem:bootstrap:${scope[0].param}`,
+      priority: "high",
+      category: "bootstrap",
+      title: `Seed foundational facts in ${scope[0].label}`,
+      reason: "Retain initial facts, decisions, and directives to activate hybrid memory recall.",
+      impactPts: 25,
+      brainId: scope[0].param,
+      brainName: scope[0].label,
+      actionLabel: "Open Memory",
+      actionType: "link",
+      href: `/brains/${encodeURIComponent(scope[0].param)}?tab=memory`,
+    });
+  }
+
+  const priRank: Record<RemediationStep["priority"], number> = {
+    critical: 0,
+    high: 1,
+    medium: 2,
+  };
+  steps.sort((a, z) => priRank[a.priority] - priRank[z.priority] || z.impactPts - a.impactPts);
 
   const bankRank: Record<string, number> = {
     mental_model: 4,
@@ -1183,6 +1409,27 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
 
   return {
     totals,
+    health: {
+      score,
+      status,
+      threshold,
+      needsRemediation,
+      breakdown: {
+        consistency,
+        consolidation: Math.max(0, consolidation),
+        corroboration,
+        coverage,
+      },
+      issues: {
+        unresolvedConflicts,
+        unconsolidatedBrains,
+        uncorroboratedFacts,
+        missingDirectivesBrains,
+        openGaps,
+        emptyMemoryBrains,
+      },
+    },
+    remediationPlan: steps.slice(0, 6),
     items: items.slice(0, limit),
   };
 }

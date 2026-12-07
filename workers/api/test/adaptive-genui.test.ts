@@ -352,4 +352,45 @@ describe("Adaptive Knowledge-Driven GenUI API", () => {
     });
     expect(patDecide.status).toBe(403);
   });
+
+  it("computes 4-axis Memory Health and actionable Remediation Plan on /v1/agent/data/memory-pulse with NDA isolation", async () => {
+    // Seed a conflicting fact in Bid brain to guarantee a remediation step is produced
+    const retainConflict = await as("head_bid", "/v1/brains/c_bid/memory/retain", {
+      method: "POST",
+      email: BID,
+      body: {
+        content: "Enterprise tier-1 SLA guarantee is 45 days for EU key accounts in Q3 2026.",
+        type: "world",
+        context: "Draft amendment",
+      },
+    });
+    expect(retainConflict.status).toBe(201);
+
+    const pulseRes = await as("ceo", "/v1/agent/data/memory-pulse?limit=8", { email: CEO });
+    expect(pulseRes.status).toBe(200);
+    const pulse = await json<Loose>(pulseRes);
+
+    expect(pulse.health).toBeDefined();
+    expect(typeof pulse.health.score).toBe("number");
+    expect(pulse.health.score).toBeGreaterThanOrEqual(0);
+    expect(pulse.health.score).toBeLessThanOrEqual(100);
+    expect(pulse.health.threshold).toBe(75);
+    expect(["healthy", "degraded", "critical"]).toContain(pulse.health.status);
+    expect(typeof pulse.health.breakdown.consistency).toBe("number");
+    expect(typeof pulse.health.breakdown.consolidation).toBe("number");
+    expect(typeof pulse.health.breakdown.corroboration).toBe("number");
+    expect(typeof pulse.health.breakdown.coverage).toBe("number");
+    expect(Array.isArray(pulse.remediationPlan)).toBe(true);
+    expect(pulse.remediationPlan.length).toBeGreaterThan(0);
+
+    // Consultant must never see unreadable NDA brain a_calypso in memory-pulse or remediationPlan
+    const consPulse = await json<Loose>(
+      await as("consultant", "/v1/agent/data/memory-pulse?limit=8", { email: CONS }),
+    );
+    expect(JSON.stringify(consPulse)).not.toContain("a_calypso");
+    const secretPulse = await as("consultant", "/v1/agent/data/memory-pulse?brain=a_calypso", {
+      email: CONS,
+    });
+    expect(secretPulse.status).toBe(404);
+  });
 });

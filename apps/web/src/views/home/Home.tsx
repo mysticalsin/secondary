@@ -16,7 +16,6 @@ import {
   Layers,
   Pin,
   Plus,
-  Search,
   ShieldCheck,
   Sparkles,
   User,
@@ -398,10 +397,10 @@ export function Home() {
   const { me, say } = useApp();
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
-  const [q, setQ] = useState("");
   const [pinning, setPinning] = useState(false);
   const [showWhy, setShowWhy] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [showAllBrains, setShowAllBrains] = useState(false);
 
   // Keyboard shortcut: press `N` on Home to open Quick Capture immediately.
   useEffect(() => {
@@ -443,11 +442,6 @@ export function Home() {
   const home = useApi(() => adaptiveHomeApi.home(lens, lang), [lens, lang]);
   const name = displayName(me).split(" ")[0] ?? "";
 
-  const go = (e: FormEvent) => {
-    e.preventDefault();
-    if (q.trim()) nav(`/search?q=${encodeURIComponent(q.trim())}`);
-  };
-
   const pinCurrent = async () => {
     const d = home.data;
     if (!d?.program || pinning) return;
@@ -464,11 +458,27 @@ export function Home() {
 
   const domainLabel = (d: ActiveLensId) => t(`ent.home.lens.${d}` as Key);
 
+  const prioritizedBrains = (brains: AdaptiveHomeResponse["brains"]) => {
+    const priority = ["core", "c_bid", "a_acme", "c_sales", "c_delivery", "c_eng", "d_af", "me"];
+    const rank = (id: string) => {
+      const idx = priority.indexOf(id);
+      return idx === -1 ? 99 : idx;
+    };
+    return [...brains].sort(
+      (a, z) =>
+        rank(a.id) - rank(z.id) ||
+        z.pending - a.pending ||
+        z.gaps - a.gaps ||
+        z.pages - a.pages ||
+        a.name.localeCompare(z.name),
+    );
+  };
+
   return (
     <div className="page v4page wide home4 adaptive-home">
       <header className="ah-hero">
         <div className="ah-hero-top">
-          <div>
+          <div className="ah-hero-intro">
             <h1 className="ptitle">{name ? t("v4.home.hello", { name }) : t("v4.home")}</h1>
             {home.data ? (
               <div className="ah-context">
@@ -491,12 +501,9 @@ export function Home() {
                   <Info size={13} aria-hidden /> {t("ent.home.why.btn")}
                 </button>
                 {home.data.timingMs ? (
-                  <span className="ah-speed-badge" title="Server-hydrated single round-trip">
+                  <span className="ah-speed-badge" title="Single round-trip server hydration">
                     <Zap size={11} aria-hidden /> {Math.round(home.data.timingMs.total)} ms
                   </span>
-                ) : null}
-                {home.data.profile.reasons.length ? (
-                  <span className="ah-reasons">{home.data.profile.reasons.join(" · ")}</span>
                 ) : null}
               </div>
             ) : null}
@@ -522,6 +529,9 @@ export function Home() {
                 </button>
               </>
             ) : null}
+            <Link className="btn soft sm" to="/graph">
+              Knowledge Graph
+            </Link>
             <Link className="btn soft sm" to="/agent">
               <Sparkles size={14} aria-hidden /> {t("ent.home.customize")}
             </Link>
@@ -529,25 +539,6 @@ export function Home() {
         </div>
 
         {showWhy && home.data ? <ExplainDrawer data={home.data} domainLabel={domainLabel} /> : null}
-
-        <form className="searchbar herosearch" role="search" onSubmit={go}>
-          <div className="sfield big">
-            <Search size={16} aria-hidden />
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              aria-label={t("v4.search.label")}
-              placeholder={t("v4.search.ph")}
-            />
-            <kbd className="kbd-hint" aria-hidden>
-              ⌘K
-            </kbd>
-          </div>
-          <button type="submit" className="btn soft">
-            {t("v4.search.go")}
-          </button>
-        </form>
 
         <nav className="ah-lenses" aria-label={t("ent.home.adaptive")} data-testid="lens-switcher">
           {LENS_OPTIONS.map((opt) => {
@@ -579,92 +570,123 @@ export function Home() {
       </header>
 
       <Await state={home} skeleton={3}>
-        {(d) => (
-          <>
-            <section className="ah-workspace" aria-label={d.title} data-testid="adaptive-workspace">
-              <div className="sec-head">
-                <h2>
-                  <Layers size={17} aria-hidden /> {d.title}
-                </h2>
-                {d.profile.pendingReviews > 0 ? (
-                  <Link className="reviewlink" to="/waiting">
-                    {d.profile.pendingReviews} {t("v4.waiting").toLowerCase()} →
+        {(d) => {
+          const orderedBrains = prioritizedBrains(d.brains);
+          const visibleBrains = showAllBrains ? orderedBrains : orderedBrains.slice(0, 8);
+          return (
+            <>
+              <section
+                className="ah-workspace"
+                aria-label={d.title}
+                data-testid="adaptive-workspace"
+              >
+                <div className="sec-head">
+                  <h2>
+                    <Layers size={17} aria-hidden /> {d.title}
+                  </h2>
+                  {d.profile.pendingReviews > 0 ? (
+                    <Link className="reviewlink" to="/waiting">
+                      {d.profile.pendingReviews} {t("v4.waiting").toLowerCase()} →
+                    </Link>
+                  ) : null}
+                </div>
+                <AgentRender
+                  root={d.tree}
+                  onTurn={(ev) => {
+                    if (ev.action === "focus" && ev.values.brain) {
+                      nav(`/brains/${encodeURIComponent(ev.values.brain)}`);
+                    } else if (ev.action === "ask" && ev.values.text) {
+                      nav(`/agent?q=${encodeURIComponent(ev.values.text)}`);
+                    } else {
+                      nav("/agent");
+                    }
+                  }}
+                />
+              </section>
+
+              <Suspense fallback={null}>
+                <PinnedGrid />
+              </Suspense>
+
+              <section className="hsec" aria-labelledby="hb-h">
+                <div className="sec-head">
+                  <h2 id="hb-h">
+                    {t("v4.home.yourbrains")}{" "}
+                    <span className="cnt tabular-nums">({d.brains.length})</span>
+                  </h2>
+                  <div className="row" style={{ gap: 12 }}>
+                    {d.brains.length > 8 ? (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => setShowAllBrains((v) => !v)}
+                      >
+                        {showAllBrains ? "Show top 8" : `Show all ${d.brains.length}`}
+                      </button>
+                    ) : null}
+                    <Link className="textlink" to="/brains">
+                      {t("v4.allbrains")} <ArrowRight size={14} aria-hidden />
+                    </Link>
+                  </div>
+                </div>
+                {visibleBrains.length ? (
+                  <ul className="bgrid">
+                    {visibleBrains.map((b) => {
+                      const tone = b.health >= 75 ? "good" : b.health >= 50 ? "warn" : "bad";
+                      return (
+                        <li key={b.id}>
+                          <Link className="bcard4" to={`/brains/${encodeURIComponent(b.id)}`}>
+                            <div className="bcard4-head">
+                              <b>{b.id === "me" ? t("v4.personal") : b.name}</b>
+                              <span className={`ag-heat ${tone}`}>{b.health}%</span>
+                            </div>
+                            <span className="muted tabular-nums">
+                              {b.pages} {t("ent.genui.status.pages").toLowerCase()} · {b.type}
+                            </span>
+                            <span className="muted tabular-nums">
+                              {b.pending > 0 ? `${b.pending} waiting` : "Up to date"}
+                              {b.gaps > 0 ? ` · ${b.gaps} gaps` : ""}
+                            </span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <Empty title={t("v4.home.nobrains")}>{t("v4.home.nobrains.lead")}</Empty>
+                )}
+              </section>
+
+              <section className="hsec" aria-labelledby="hr-h">
+                <div className="sec-head">
+                  <h2 id="hr-h">
+                    <Bookmark size={16} aria-hidden /> {t("v4.home.recent")}
+                  </h2>
+                  <Link className="textlink" to="/changes">
+                    Visual MD Diffs <ArrowRight size={14} aria-hidden />
                   </Link>
-                ) : null}
-              </div>
-              <AgentRender
-                root={d.tree}
-                onTurn={(ev) => {
-                  if (ev.action === "focus" && ev.values.brain) {
-                    nav(`/brains/${encodeURIComponent(ev.values.brain)}`);
-                  } else if (ev.action === "ask" && ev.values.text) {
-                    nav(`/agent?q=${encodeURIComponent(ev.values.text)}`);
-                  } else {
-                    nav("/agent");
-                  }
-                }}
-              />
-            </section>
-
-            <Suspense fallback={null}>
-              <PinnedGrid />
-            </Suspense>
-
-            <section className="hsec" aria-labelledby="hb-h">
-              <div className="sec-head">
-                <h2 id="hb-h">{t("v4.home.yourbrains")}</h2>
-                <Link className="textlink" to="/brains">
-                  {t("v4.allbrains")} <ArrowRight size={14} aria-hidden />
-                </Link>
-              </div>
-              {d.brains.length ? (
-                <ul className="bgrid">
-                  {d.brains.map((b) => (
-                    <li key={b.id}>
-                      <Link className="bcard4" to={`/brains/${encodeURIComponent(b.id)}`}>
-                        <b>{b.id === "me" ? t("v4.personal") : b.name}</b>
-                        <span className="muted">
-                          {b.pages} {t("ent.genui.status.pages").toLowerCase()} · {b.health}%
-                        </span>
-                        <span className="muted">
-                          {b.pending > 0 ? `${b.pending} waiting` : b.type}
-                          {b.gaps > 0 ? ` · ${b.gaps} gaps` : ""}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty title={t("v4.home.nobrains")}>{t("v4.home.nobrains.lead")}</Empty>
-              )}
-            </section>
-
-            <section className="hsec" aria-labelledby="hr-h">
-              <div className="sec-head">
-                <h2 id="hr-h">
-                  <Bookmark size={16} aria-hidden /> {t("v4.home.recent")}
-                </h2>
-              </div>
-              {d.recentChanges.length ? (
-                <ul className="rows">
-                  {d.recentChanges.map((c) => (
-                    <li key={`${c.brainId}-${c.pageId}`} className="rowline">
-                      <div>
-                        <Link to={pageLink(c.brainId, c.pageId)}>{c.title}</Link>
-                        <p className="muted">
-                          {c.brainId === "me" ? t("v4.personal") : c.brainName} · {c.type}
-                        </p>
-                      </div>
-                      <span className="muted">{ago(c.updatedAt)}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="muted">{t("v4.home.recent.none")}</p>
-              )}
-            </section>
-          </>
-        )}
+                </div>
+                {d.recentChanges.length ? (
+                  <ul className="rows">
+                    {d.recentChanges.slice(0, 6).map((c) => (
+                      <li key={`${c.brainId}-${c.pageId}`} className="rowline">
+                        <div>
+                          <Link to={pageLink(c.brainId, c.pageId)}>{c.title}</Link>
+                          <p className="muted">
+                            {c.brainId === "me" ? t("v4.personal") : c.brainName} · {c.type}
+                          </p>
+                        </div>
+                        <span className="muted tabular-nums">{ago(c.updatedAt)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted">{t("v4.home.recent.none")}</p>
+                )}
+              </section>
+            </>
+          );
+        }}
       </Await>
 
       <details className="quietcard" id="ask" open={sp.has("ask") || undefined}>

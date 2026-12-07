@@ -847,19 +847,22 @@ export function planAdaptiveHome(input: AdaptiveHomeInput): {
   const nav = navButtons(shared.length ? shared : brains);
   const excomTitle = input.lang === "fr" ? "Brief Décisionnel Comex" : "ExCom Decision Brief";
   const lines: Lines = [
-    `root = Stack([strip, excom, g1, g2, g3, mem${nav.length ? ", nav" : ""}])`,
+    `root = Stack([strip, g0, g1, g2, g3${nav.length ? ", nav" : ""}])`,
     'strip = StatusStrip("executive")',
+    "g0 = Grid([excom, mem], 2)",
     `excom = InsightCard(${q(excomTitle)}, [eb1])`,
     'eb1 = ExcomBrief("all", 6)',
+    `mem = InsightCard(${q(w.memoryPulse)}, [mp1])`,
+    "mp1 = MemoryPulse(null, 6)",
     "g1 = Grid([c1, c2], 2)",
     `c1 = InsightCard(${q(w.execPortfolio)}, [hm1])`,
-    'hm1 = HealthMatrix("executive", 12)',
+    'hm1 = HealthMatrix("executive", 10)',
     `c2 = InsightCard(${q(w.execRadar)}, [rc1])`,
     `rc1 = RadarChart(${q(pId)}${secondary ? `, ${q(secondary.id)}` : ""})`,
     "g2 = Grid([c3, c4], 2)",
     `c3 = InsightCard(${q(w.execRisks)}, [fb1, fb2])`,
-    'fb1 = FactBoard("risks", null, 6)',
-    'fb2 = FactBoard("decisions", null, 6)',
+    'fb1 = FactBoard("risks", null, 5)',
+    'fb2 = FactBoard("decisions", null, 5)',
     ...(firstMcp
       ? [
           `c4 = InsightCard(${q(w.execFlow)}, [rq1, mf1])`,
@@ -876,8 +879,6 @@ export function planAdaptiveHome(input: AdaptiveHomeInput): {
     'aq1 = ActionQueue("executive", 6)',
     `c6 = InsightCard(${q(w.topics)}, [tc1])`,
     "tc1 = TopicCloud(null, 16)",
-    `mem = InsightCard(${q(w.memoryPulse)}, [mp1])`,
-    "mp1 = MemoryPulse(null, 6)",
     ...nav,
   ];
   return {

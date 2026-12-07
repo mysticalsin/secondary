@@ -71,11 +71,23 @@ describe("Adaptive Knowledge-Driven Home & GenUI", () => {
     expect(factBoards.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("renders an Executive-adapted home with RadarChart and HealthMatrix for CEO", async () => {
+  it("renders an Executive-adapted home with RadarChart, HealthMatrix, Memory Health, and interactive Remediation Plan for CEO", async () => {
     mountApp("/", "ceo");
     expect(await screen.findByTestId("adaptive-domain")).toHaveTextContent(/Executive/i);
     expect(await screen.findByTestId("agent-radar")).toBeInTheDocument();
     expect(await screen.findByTestId("agent-health-matrix")).toBeInTheDocument();
+
+    // Memory Health panel & Remediation Plan surface prominently when health < 75%
+    const healthPanel = await screen.findByTestId("memory-health-panel");
+    expect(healthPanel).toHaveTextContent("58%");
+    const remPlan = await screen.findByTestId("memory-remediation-plan");
+    expect(remPlan).toHaveTextContent(/Resolve 2 conflicting beliefs in Bid & Pre-sales/i);
+
+    // 1-click remediation runs live consolidation and announces confirmation toast
+    fireEvent.click(screen.getByTestId("rem-consolidate-c_bid"));
+    expect(
+      await screen.findByText(/Consolidated 5 memories in Bid & Pre-sales/i),
+    ).toBeInTheDocument();
   });
 });
 

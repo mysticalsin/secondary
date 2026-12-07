@@ -741,6 +741,118 @@ export function MemoryTab({ brainId }: { brainId: string }) {
               </div>
             </div>
 
+            {(() => {
+              const facts = d.stats.counts.world + d.stats.counts.experience;
+              const obs = d.stats.counts.observation;
+              const models = d.stats.counts.mental_model;
+              const dirs = d.stats.counts.directive;
+              const weakClaims = d.memories.filter(
+                (u) =>
+                  (u.bankType === "world" || u.bankType === "experience") &&
+                  u.proofCount <= 1 &&
+                  u.confidence < 0.78,
+              ).length;
+              const activeConflicts =
+                (conflictPairs?.length ?? 0) + conflicts.filter((c) => !c.superseded).length;
+              const consistency = Math.max(0, 100 - activeConflicts * 15);
+              const consolidation =
+                facts === 0 ? 45 : obs > 0 ? Math.min(100, 75 + (models > 0 ? 25 : 0)) : 35;
+              const corroboration =
+                facts === 0
+                  ? 50
+                  : Math.max(30, Math.round(100 - (weakClaims / Math.max(1, facts)) * 120));
+              const governance = dirs > 0 ? 100 : facts > 0 ? 55 : 40;
+              const brainMemScore = Math.round(
+                consistency * 0.35 + consolidation * 0.25 + corroboration * 0.2 + governance * 0.2,
+              );
+              const planSteps: {
+                id: string;
+                priority: "critical" | "high" | "medium";
+                title: string;
+                reason: string;
+                actionLabel: string;
+                onRun: () => void;
+              }[] = [];
+              if (activeConflicts > 0) {
+                planSteps.push({
+                  id: "conflicts",
+                  priority: "critical",
+                  title: `Resolve ${activeConflicts} active contradiction${activeConflicts === 1 ? "" : "s"}`,
+                  reason: "Conflicting beliefs lower consistency and can produce split answers.",
+                  actionLabel: "Open Contradictions",
+                  onRun: () => switchSubView("conflicts"),
+                });
+              }
+              if (facts >= 3 && obs === 0 && d.canContribute) {
+                planSteps.push({
+                  id: "consolidate",
+                  priority: "high",
+                  title: `Consolidate ${facts} retained facts into observations`,
+                  reason:
+                    "Synthesizing facts builds entity links and refreshes standing mental models.",
+                  actionLabel: consolidating ? "Consolidating..." : "Run consolidation",
+                  onRun: () => void onConsolidate(),
+                });
+              }
+              if (weakClaims > 0) {
+                planSteps.push({
+                  id: "corroborate",
+                  priority: "medium",
+                  title: `Corroborate ${weakClaims} single-source claim${weakClaims === 1 ? "" : "s"}`,
+                  reason: "Low-confidence facts benefit from a second source or reviewer check.",
+                  actionLabel: "Open Timeline",
+                  onRun: () => switchSubView("timeline"),
+                });
+              }
+              if (dirs === 0 && d.canManage) {
+                planSteps.push({
+                  id: "directive",
+                  priority: "medium",
+                  title: "Define a standing directive for this brain",
+                  reason: "Directives enforce policy guardrails during recall and reflection.",
+                  actionLabel: "Add directive below",
+                  onRun: () => document.getElementById("mem-dir-input")?.focus(),
+                });
+              }
+              if (brainMemScore >= 80 && planSteps.length === 0) return null;
+              const tone = brainMemScore >= 80 ? "good" : brainMemScore >= 55 ? "warn" : "bad";
+              return (
+                <div className={`mem-rem-box tone-${tone}`} data-testid="brain-memory-remediation">
+                  <div className="mem-rem-head">
+                    <div className="mem-rem-title">
+                      <AlertTriangle size={15} aria-hidden />
+                      <strong>
+                        Memory Health {brainMemScore}%{" "}
+                        {brainMemScore < 75 ? "· Remediation Plan" : "· Recommended Maintenance"}
+                      </strong>
+                    </div>
+                    <span className="muted small tabular-nums">Target: 75%+</span>
+                  </div>
+                  <ol className="mem-rem-list">
+                    {planSteps.map((st) => (
+                      <li key={st.id} className="mem-rem-row">
+                        <div className="mem-rem-body">
+                          <div className="mem-rem-line">
+                            <span className={`mem-rem-pri pri-${st.priority}`}>{st.priority}</span>
+                            <strong>{st.title}</strong>
+                          </div>
+                          <p className="muted small">{st.reason}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn soft sm"
+                          disabled={st.id === "consolidate" && consolidating}
+                          onClick={st.onRun}
+                        >
+                          {st.actionLabel}
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              );
+            })()}
+
             {/* External Hindsight Server Bridge Panel */}
             {showBridge && d.canManage ? (
               <form className="card stack" onSubmit={onSaveBridge}>
@@ -1107,6 +1219,7 @@ export function MemoryTab({ brainId }: { brainId: string }) {
                 {d.canManage || brainId === "me" ? (
                   <form className="row" onSubmit={onAddDirective}>
                     <input
+                      id="mem-dir-input"
                       className="input"
                       value={dirText}
                       placeholder="Add rule (e.g. Always verify SLA impact before quoting timelines)"

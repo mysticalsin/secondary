@@ -1433,3 +1433,645 @@
 .err-boundary-head h2 {
   margin: 0;
 }
+
+/* ============================================================================
+ * Adaptive Home Visual Overhaul, Crisp High-Contrast Cards & Memory Remediation
+ * ============================================================================ */
+
+/* 1. Clean, calm, high-contrast theme-native cards on Adaptive Home */
+.adaptive-home {
+  max-width: 1320px;
+  gap: 22px;
+}
+
+.adaptive-home .ah-hero {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px 24px;
+  gap: 16px;
+  box-shadow: 0 1px 2px rgba(26, 0, 51, 0.04);
+}
+
+.adaptive-home .ah-hero-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.adaptive-home .ah-hero-intro .ptitle {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+}
+
+.adaptive-home .ah-context {
+  margin-top: 2px;
+  gap: 8px;
+}
+
+.adaptive-home .ah-lenses {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.adaptive-home .ah-lens-btn {
+  padding: 6px 12px;
+  font-size: 13px;
+  background: var(--panel);
+  border-color: transparent;
+  color: var(--ink-2);
+}
+
+.adaptive-home .ah-lens-btn:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.adaptive-home .ah-lens-btn.active {
+  background: var(--purple);
+  border-color: var(--purple);
+  color: var(--on-purple);
+  box-shadow: 0 2px 8px rgba(102, 0, 174, 0.22);
+}
+
+/* Theme-native Adaptive Home .icard: replaces harsh dark charcoal blocks on light backgrounds */
+.adaptive-home .icard {
+  --ic-bg: var(--surface);
+  --ic-line: var(--line);
+  --ic-ink: var(--ink);
+  --ic-mute: var(--mute);
+  --ic-faint: var(--mute);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow:
+    0 1px 2px rgba(26, 0, 51, 0.04),
+    0 6px 20px rgba(26, 0, 51, 0.03);
+}
+
+.adaptive-home .icard-h {
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+
+.adaptive-home .icard-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--accent);
+}
+
+.adaptive-home .icard-t h3 {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.adaptive-home .icard-t p {
+  font-size: 13px;
+  color: var(--mute);
+}
+
+.adaptive-home .icard-tw {
+  color: var(--ink-2);
+  border-color: var(--line);
+  background: var(--panel);
+}
+
+.adaptive-home .icard-tw:hover,
+.adaptive-home .icard-tw[aria-pressed="true"] {
+  background: var(--active);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.adaptive-home .icard-b {
+  padding: 16px 18px 18px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.adaptive-home .icard-empty {
+  color: var(--mute);
+  padding: 20px 10px;
+  font-size: 13.5px;
+}
+
+.adaptive-home .icard-tbl {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.adaptive-home .icard-tbl th {
+  background: var(--panel);
+  color: var(--mute);
+}
+
+.adaptive-home .icard-tbl td {
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+/* Keep dark-calibrated v5 SVG instrument charts (Funnel, Beeswarm, DotConstellation, ActivityGrid)
+   inside a crisp dark chart well so palette.ts strokes & labels stay razor sharp */
+.adaptive-home .icard .dc,
+.adaptive-home .icard .bs,
+.adaptive-home .icard .act,
+.adaptive-home .icard .fn-svg {
+  --ic-bg: #1b1b22;
+  --ic-line: #2e2e38;
+  --ic-ink: #f4f3f7;
+  --ic-mute: #b4b2c2;
+  background: #1b1b22;
+  color: #f4f3f7;
+  border-radius: 12px;
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.adaptive-home .icard .ag-leaf + .ag-leaf {
+  border-top-color: var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.adaptive-home .icard .ag-leaf-t {
+  color: var(--mute);
+  font-size: 12.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 0 10px;
+}
+
+/* 2. Crisp feed list styles (previously missing, causing raw bullets on ExCom & Memory leaves!) */
+.ag-feed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-feed-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.ag-feed-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.ag-feed-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ag-feed-top .ag-age {
+  margin-left: auto;
+}
+
+.ag-strip-compact {
+  margin-bottom: 12px;
+}
+
+.ag-mem-pulse,
+.ag-excom-leaf {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ag-mem-pulse .ag-strip-compact,
+.ag-excom-leaf .ag-strip-compact {
+  margin-bottom: 0;
+}
+
+/* Better readability for Adaptive Home pills, facts, rows, matrix, radar, and topics */
+.adaptive-home .ag-status-strip {
+  gap: 10px;
+}
+
+.adaptive-home .ag-pill {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+
+.adaptive-home .ag-pill-v {
+  font-size: 21px;
+  color: var(--ink);
+}
+
+.adaptive-home .ag-pill.good .ag-pill-v {
+  color: var(--st-done);
+}
+
+.adaptive-home .ag-pill.warn .ag-pill-v {
+  color: var(--attn);
+}
+
+.adaptive-home .ag-pill.bad .ag-pill-v {
+  color: var(--st-risk);
+}
+
+.adaptive-home .ag-pill.accent .ag-pill-v {
+  color: var(--accent);
+}
+
+.adaptive-home .ag-fact,
+.adaptive-home .ag-feed-row {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.adaptive-home .ag-feed-link {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.adaptive-home .ag-feed-link:hover {
+  color: var(--accent);
+}
+
+.adaptive-home .ag-feed-sum {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.42;
+}
+
+.adaptive-home .ag-radar-lbl {
+  font-size: 10.5px;
+  fill: var(--ink-2);
+}
+
+.adaptive-home .ag-radar-ring,
+.adaptive-home .ag-radar-spoke {
+  stroke: var(--line);
+}
+
+.adaptive-home .ag-radar-leg {
+  color: var(--ink-2);
+}
+
+.adaptive-home .ag-matrix th {
+  color: var(--mute);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 8px;
+}
+
+.adaptive-home .ag-matrix td {
+  padding: 9px 8px;
+  color: var(--ink);
+}
+
+.adaptive-home .ag-matrix tbody tr:hover {
+  background: var(--panel);
+}
+
+/* 3. Fix dark .icard inner contrast everywhere else (e.g. /agent threads & pinned cards) */
+.icard:not(.adaptive-home .icard) .ag-pill,
+.icard:not(.adaptive-home .icard) .ag-fact,
+.icard:not(.adaptive-home .icard) .ag-feed-row,
+.icard:not(.adaptive-home .icard) .ag-feed-item {
+  background: #27272f;
+  border-color: #383844;
+  color: #f4f3f7;
+}
+
+.icard:not(.adaptive-home .icard) .ag-pill-v,
+.icard:not(.adaptive-home .icard) .ag-feed-link,
+.icard:not(.adaptive-home .icard) .ag-fact-t,
+.icard:not(.adaptive-home .icard) .ag-matrix td {
+  color: #f4f3f7;
+}
+
+.icard:not(.adaptive-home .icard) .ag-pill-l,
+.icard:not(.adaptive-home .icard) .ag-feed-sum,
+.icard:not(.adaptive-home .icard) .ag-fact-meta,
+.icard:not(.adaptive-home .icard) .ag-age,
+.icard:not(.adaptive-home .icard) .ag-matrix th,
+.icard:not(.adaptive-home .icard) .ag-radar-leg {
+  color: #c2bfd0;
+}
+
+.icard:not(.adaptive-home .icard) .ag-matrix th,
+.icard:not(.adaptive-home .icard) .ag-matrix td,
+.icard:not(.adaptive-home .icard) .ag-excom-cta-row {
+  border-color: #34343f;
+}
+
+.icard:not(.adaptive-home .icard) .ag-radar-lbl {
+  fill: #d7d5e2;
+}
+
+.icard:not(.adaptive-home .icard) .ag-radar-ring,
+.icard:not(.adaptive-home .icard) .ag-radar-spoke {
+  stroke: #3c3c48;
+}
+
+.icard:not(.adaptive-home .icard) .ag-topic-pill {
+  background: #27272f;
+  border-color: #3d3d4a;
+  color: #f4f3f7;
+}
+
+.icard:not(.adaptive-home .icard) .ag-heat.good {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+.icard:not(.adaptive-home .icard) .ag-heat.warn {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fde68a;
+}
+
+.icard:not(.adaptive-home .icard) .ag-heat.bad {
+  background: rgba(248, 113, 113, 0.18);
+  color: #fca5a5;
+}
+
+/* 4. Memory Health Gauge, 4-Axis Breakdown & Actionable Remediation Plan */
+.mem-health-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.mem-health-panel.tone-warn {
+  border-color: color-mix(in srgb, #d97706 40%, var(--line));
+  background: color-mix(in srgb, #f59e0b 7%, var(--panel));
+}
+
+.mem-health-panel.tone-bad {
+  border-color: color-mix(in srgb, #dc2626 42%, var(--line));
+  background: color-mix(in srgb, #ef4444 7%, var(--panel));
+}
+
+.mem-health-panel.tone-good {
+  border-color: color-mix(in srgb, #059669 36%, var(--line));
+  background: color-mix(in srgb, #10b981 6%, var(--panel));
+}
+
+.mem-health-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mem-health-score-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mem-health-score {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+
+.mem-health-score.tone-good {
+  color: var(--st-done);
+}
+
+.mem-health-score.tone-warn {
+  color: #b45309;
+}
+
+.mem-health-score.tone-bad {
+  color: var(--st-risk);
+}
+
+:root[data-theme="dark"] .mem-health-score.tone-warn {
+  color: #fbbf24;
+}
+
+.mem-health-title {
+  display: block;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.mem-health-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.mem-health-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+}
+
+.mem-hb-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mem-hb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.mem-hb-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line) 85%, transparent);
+  overflow: hidden;
+}
+
+.mem-hb-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms var(--ease);
+}
+
+.mem-hb-fill.good {
+  background: #059669;
+}
+
+.mem-hb-fill.warn {
+  background: #d97706;
+}
+
+.mem-hb-fill.bad {
+  background: #dc2626;
+}
+
+.mem-rem-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #d97706 42%, var(--line));
+  background: color-mix(in srgb, #f59e0b 6%, var(--surface));
+}
+
+.mem-rem-box.tone-bad {
+  border-color: color-mix(in srgb, #dc2626 44%, var(--line));
+  background: color-mix(in srgb, #ef4444 6%, var(--surface));
+}
+
+.mem-rem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mem-rem-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.mem-rem-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mem-rem-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.mem-rem-body {
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mem-rem-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.mem-rem-pri {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mem-rem-pri.pri-critical {
+  background: rgba(220, 38, 38, 0.14);
+  color: var(--st-risk);
+}
+
+.mem-rem-pri.pri-high {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+
+.mem-rem-pri.pri-medium {
+  background: rgba(11, 107, 168, 0.14);
+  color: var(--st-progress);
+}
+
+:root[data-theme="dark"] .mem-rem-pri.pri-high {
+  color: #fbbf24;
+}
+
+.mem-rem-gain {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--st-done);
+}
+
+/* 5. Clean Brain Cards on Home */
+.bcard4 {
+  border-radius: 12px;
+  transition:
+    border-color var(--dur) var(--ease),
+    transform var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.bcard4:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(26, 0, 51, 0.06);
+}
+
+.bcard4-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bcard4-head b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

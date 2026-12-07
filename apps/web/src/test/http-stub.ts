@@ -1438,7 +1438,55 @@ export function installTestApi(initialRole: keyof typeof TEST_USERS = "ceo") {
     }
     if (path === "/v1/agent/data/memory-pulse" && method === "GET") {
       return jsonRes({
-        totals: { mentalModels: 1, observations: 2, memories: 3, entities: 4, directives: 1 },
+        totals: { mentalModels: 1, observations: 2, memories: 5, entities: 4, directives: 1 },
+        health: {
+          score: 58,
+          status: "degraded",
+          threshold: 75,
+          needsRemediation: true,
+          breakdown: {
+            consistency: 64,
+            consolidation: 48,
+            corroboration: 60,
+            coverage: 58,
+          },
+          issues: {
+            unresolvedConflicts: 2,
+            unconsolidatedBrains: 1,
+            uncorroboratedClaims: 2,
+            openGaps: 3,
+            brainsWithoutDirectives: 1,
+            emptyBrains: 0,
+          },
+        },
+        remediationPlan: [
+          {
+            id: "rem-conflicts-c_bid",
+            priority: "critical",
+            category: "conflicts",
+            brainId: "c_bid",
+            brainName: "Bid & Pre-sales",
+            title: "Resolve 2 conflicting beliefs in Bid & Pre-sales",
+            reason: "Conflicting SLA numbers degrade recall reliability.",
+            impactPts: 14,
+            actionType: "link",
+            actionLabel: "Resolve conflicts",
+            href: "/brains/c_bid?tab=memory",
+          },
+          {
+            id: "rem-consolidate-c_bid",
+            priority: "high",
+            category: "consolidate",
+            brainId: "c_bid",
+            brainName: "Bid & Pre-sales",
+            title: "Consolidate 5 facts in Bid & Pre-sales",
+            reason: "Unconsolidated facts lack synthesized observations and mental model updates.",
+            impactPts: 10,
+            actionType: "consolidate",
+            actionLabel: "Consolidate now",
+            href: "/brains/c_bid?tab=memory",
+          },
+        ],
         items: [
           {
             id: "mm_1",
@@ -1453,6 +1501,15 @@ export function installTestApi(initialRole: keyof typeof TEST_USERS = "ceo") {
             entities: ["Acme Corp"],
           },
         ],
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/memory\/consolidate$/.test(path) && method === "POST") {
+      return jsonRes({
+        ok: true,
+        unitsProcessed: 5,
+        observationsCreated: 2,
+        observationsRefined: 1,
+        mentalModelsRefreshed: 1,
       });
     }
     const brainMemMatch = path.match(/^\/v1\/brains\/([^/]+)\/memory$/);

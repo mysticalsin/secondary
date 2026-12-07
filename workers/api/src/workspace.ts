@@ -1084,6 +1084,16 @@ export class Workspace extends MemoryBase {
     };
   }
 
+  /** Single DO RPC for Memory Health & Remediation Plan diagnostics in `resolveMemoryPulse`. */
+  brainMemoryHealthBundle(limit = 24) {
+    return {
+      stats: this.memStats(),
+      units: this.memList({ limit }),
+      conflicts: this.memConflicts(16),
+      gaps: this.gapList("open", 20),
+    };
+  }
+
   /**
    * Dev-only single-RPC idempotent seed for Living Memory, Directives, Mental Models,
    * Open Knowledge Gaps, Pending Review Proposal, and Revision #2 Markdown diffs.

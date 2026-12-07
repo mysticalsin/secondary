@@ -1,6 +1,24 @@
 # HANDOFF
 
-## Live Cloudflare `dev` Stability & Access Gate Hardening (2026-12-07, GitHub not pushed)
+## Live Cloudflare `dev` Update: Main Page Visual Polish & Memory Health Remediation Plan (2026-12-07)
+
+Shipped and deployed live to `secondary-api-dev` (Version `745ce78c-43b3-45d8-8d64-c313f86f9a4d`, 39 newly uploaded SPA assets, all 12 secrets including `ALLOWED_EMAILS` & `BOOTSTRAP_GRANTS` intact):
+
+- **Main Page Visual Clarity, Theme Contrast & Information Hierarchy (`apps/web/src/styles/{tokens,showcase}.css`, `views/home/Home.tsx`, `agent/AdaptiveLeaves.tsx`):**
+  - Defined previously missing `--surface`, `--muted`, and `--accent` semantic token aliases in `tokens.css` for both light and dark themes.
+  - Refactored `.adaptive-home .icard` to crisp, clean theme-native elevated cards (eliminating dark `#1e1e22` blocks colliding with light-mode text and glaring inner white boxes), while wrapping dark-calibrated v5 SVG charts (`.dc`, `.bs`, `.act`, `.fn-svg`) in clean rounded dark chart wells so strokes stay razor sharp.
+  - Defined crisp `.ag-feed-list`, `.ag-feed-item`, and `.ag-feed-top` card styles (eliminating unstyled HTML bullet lists in `ExcomBrief` and `MemoryPulse`) and hardened dark-card inner contrast on `/agent` and Insights cards.
+  - Streamlined `Home.tsx`: removed the redundant hero search bar (already in topbar + `Cmd/Ctrl+K`), capped default `Your Brains` display to top 8 prioritized brains with color-coded health pills and a **Show all N** toggle, and trimmed `Recent Changes` to top 6 rows with a direct **Visual MD Diffs** link.
+- **End-to-End 4-Axis Memory Health Score & Interactive Remediation Plan (`workers/api/src/workspace.ts`, `workers/api/src/agent/data.ts`, `packages/contracts/src/agent-ui/planner.ts`, `apps/web/src/agent/{resolve,AdaptiveLeaves}.tsx`, `views/brains/MemoryTab.tsx`):**
+  - Added single-RPC `Workspace.brainMemoryHealthBundle()` and upgraded `resolveMemoryPulse` (`GET /v1/agent/data/memory-pulse`) to scan up to 14 prioritized admitted brains via `mapBatchedSettled(..., 8, ...)`, strictly source-ACL filter every unit and conflict pair, compute a 4-axis **Memory Health** score (`consistency`, `consolidation`, `corroboration`, `coverage`, 0-100%, `threshold: 75`), and generate a prioritized **Memory Remediation Plan** (`conflicts`, `consolidate`, `corroborate`, `gaps`, `directives`, `bootstrap`) with estimated `+N pts` recovery impact.
+  - Promoted `MemoryPulse` into the top flagship 2-column row alongside `ExcomBrief` on the `executive` Home lens (`planner.ts`), displaying the live health gauge, 4 dimension progress bars, numbered prioritized remediation steps, 1-click live **`Consolidate now`** execution (`POST /v1/brains/:id/memory/consolidate` + SWR/resolve cache refresh + toast), and direct deep links to resolve contradictions/gaps/directives.
+  - Added a matching per-brain **Memory Health & Remediation Plan** card directly inside each brain's `MemoryTab.tsx`.
+- **Verification Passed:**
+  - Biome 0 errors/0 warnings, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `node scripts/assert-eu.mjs dev`, zero em dashes in diff.
+  - Tests: `@secondary/contracts`, `@secondary/web` 14/14 files (`127/127` tests including new Memory Health + 1-click Remediation Plan consolidation test), `@secondary/fixtures` (`23/23`, zero PII), `@secondary/api` (`31/31` across `adaptive-genui`, `memory-engine`, `showcase-graph-changes`, `security-hardening`).
+  - Live multi-worker E2E smoke test (`dev-all.mjs --no-build`): `14/14` routes `200 OK`, verifying live seeded `/v1/agent/data/memory-pulse` returns `58%` (`degraded`, `needsRemediation: true`, `6` remediation steps) in `218 ms`.
+
+## Live Cloudflare `dev` Stability & Access Gate Hardening (2026-12-07)
 
 Hardened end-to-end runtime stability and access diagnostics across `secondary-api-dev` (Version `3295ea20-d55f-4912-b826-7db378f4c4c9`) and `secondary-mcp-dev` (Version `6a27db8e-ccd8-43bf-a838-574d00379e5b`):
 

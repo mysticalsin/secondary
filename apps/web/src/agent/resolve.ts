@@ -483,6 +483,41 @@ export interface MemoryPulseItem {
   entities: string[];
 }
 
+export interface MemoryHealthSummary {
+  score: number;
+  status: "healthy" | "degraded" | "critical";
+  threshold: number;
+  needsRemediation: boolean;
+  breakdown: {
+    consistency: number;
+    consolidation: number;
+    corroboration: number;
+    coverage: number;
+  };
+  issues: {
+    unresolvedConflicts: number;
+    unconsolidatedBrains: number;
+    uncorroboratedFacts: number;
+    missingDirectivesBrains: number;
+    openGaps: number;
+    emptyMemoryBrains: number;
+  };
+}
+
+export interface MemoryRemediationStep {
+  id: string;
+  priority: "critical" | "high" | "medium";
+  category: "conflicts" | "consolidate" | "corroborate" | "directives" | "gaps" | "bootstrap";
+  title: string;
+  reason: string;
+  impactPts: number;
+  brainId: string;
+  brainName: string;
+  actionLabel: string;
+  actionType: "consolidate" | "link";
+  href: string;
+}
+
 export interface MemoryPulseData {
   totals: {
     mentalModels: number;
@@ -491,6 +526,8 @@ export interface MemoryPulseData {
     entities: number;
     directives: number;
   };
+  health?: MemoryHealthSummary;
+  remediationPlan?: MemoryRemediationStep[];
   items: MemoryPulseItem[];
 }
 
