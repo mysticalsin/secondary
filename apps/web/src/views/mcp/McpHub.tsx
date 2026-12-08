@@ -914,11 +914,26 @@ function WorkbenchModal({
             <ul className="mcp-policy-list">
               {conn.discoveredTools.map((tl) => {
                 const pol = conn.toolPolicies[tl.name] ?? "allow_read";
+                const warn = conn.poisonWarnings?.find((w) => w.toolName === tl.name);
                 return (
                   <li key={tl.name}>
                     <div>
                       <code>{tl.name}</code>
+                      {warn ? (
+                        <span
+                          className="beacon-sev beacon-sev-high"
+                          style={{ marginLeft: 8 }}
+                          title={warn.reason}
+                        >
+                          Beacon Alert: {warn.ruleId}
+                        </span>
+                      ) : null}
                       {tl.description ? <p className="muted small">{tl.description}</p> : null}
+                      {warn ? (
+                        <p className="mcp-err-line" role="alert" style={{ marginTop: 4 }}>
+                          {warn.reason}
+                        </p>
+                      ) : null}
                     </div>
                     <select
                       className="select sm"
@@ -1301,6 +1316,19 @@ export function McpHub() {
                             <span>{conn.lastLatencyMs} ms</span>
                           ) : null}
                         </div>
+                        {conn.poisonWarnings?.length ? (
+                          <div className="beacon-inline-alert" role="alert">
+                            <strong>
+                              Beacon Guard: {conn.poisonWarnings.length} poisoned tool description
+                              {conn.poisonWarnings.length === 1 ? "" : "s"} blocked
+                            </strong>
+                            <span>
+                              {conn.poisonWarnings
+                                .map((w) => `${w.toolName} (${w.ruleId})`)
+                                .join(", ")}
+                            </span>
+                          </div>
+                        ) : null}
                         {conn.lastError ? (
                           <p className="mcp-err-line" role="alert">
                             {conn.lastError}

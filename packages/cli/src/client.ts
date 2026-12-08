@@ -269,6 +269,60 @@ export class SecondaryClient {
   excomStressTest(input: { proposal: string; brainIds?: string[]; asOf?: string }) {
     return this.request<Record<string, unknown>>("POST", "/v1/agent/excom/stress-test", input);
   }
+  beaconOverview() {
+    return this.request<Record<string, unknown>>("GET", "/v1/beacon/overview");
+  }
+  beaconSessions(brainId: string, limit = 30) {
+    return this.request<Record<string, unknown>>(
+      "GET",
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/sessions?limit=${limit}`,
+    );
+  }
+  beaconScan(input: { events?: unknown[]; jsonl?: string; tools?: unknown[] }) {
+    return this.request<Record<string, unknown>>("POST", "/v1/beacon/scan", input);
+  }
+  beaconIngest(
+    brainId: string,
+    input: {
+      sessionId?: string;
+      harness?: string;
+      title?: string;
+      repository?: string;
+      branch?: string;
+      events?: unknown[];
+      jsonl?: string;
+    },
+  ) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/ingest`,
+      input,
+    );
+  }
+  beaconCreateCandidate(
+    brainId: string,
+    input: {
+      kind?: string;
+      title: string;
+      applicability?: string;
+      body: string;
+      harness?: string;
+      sessionId?: string;
+      tags?: string[];
+    },
+  ) {
+    return this.request<Record<string, unknown>>(
+      "POST",
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/candidates`,
+      input,
+    );
+  }
+  beaconSkill(brainId: string, memoryId: string) {
+    return this.request<Record<string, unknown>>(
+      "GET",
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/skills/${encodeURIComponent(memoryId)}`,
+    );
+  }
 
   /** Stream `/v1/ask` SSE events and collect answer text + wiki, memory & live MCP citations. */
   async ask(

@@ -10,6 +10,8 @@
 // 3. Letta / MemGPT tiered token-budget packing (directives -> mental_models -> observations -> facts)
 // 4. ACT-R / Ebbinghaus epistemic reinforcement & recency decay
 
+import { rustTrigramSimilarity } from "../lib/rust.ts";
+
 export const MEMORY_TYPES = [
   "world",
   "experience",
@@ -178,6 +180,8 @@ export function trigramSetSimilarity(a: Set<string>, b: Set<string>): number {
 }
 
 export function trigramSimilarity(a: string, b: string): number {
+  const fast = rustTrigramSimilarity(a, b);
+  if (fast !== null) return fast;
   return trigramSetSimilarity(trigramSet(a), trigramSet(b));
 }
 

@@ -143,6 +143,12 @@ Hybrid Brain Memory (Hindsight TEMPR + Bi-Temporal + Mental Models):
   memory consolidate <brain>                Consolidate observations & refresh standing mental models
   memory model <brain> --name "..." --q "..." Define a standing auto-refreshed mental model
   memory directive <brain> "<rule>"         Add an always-on brain directive
+  memory skill <brain> <id> [--out <file>]  Compile a memory into a portable .agents/skills SKILL.md
+
+Agent Beacon (Cross-Harness Telemetry & AI Security):
+  beacon sessions [--brain <id>]            List cross-harness sessions & OWASP LLM01 alerts
+  beacon scan <runtime.jsonl|->             Dry-run Rust WASM threat scan on an agent trace
+  beacon push <runtime.jsonl|-> --brain <id> Push session trace into a governed brain (scrubbed)
 
 ExCom Decision Intelligence (Read-Only):
   excom brief [--focus all|risks|conflicts|decisions]   Portfolio health, exposure radar & conflicts
@@ -978,7 +984,123 @@ export async function runCli(argv: readonly string[], rt: CliRuntime): Promise<n
         else out("Directive saved.");
         return 0;
       }
+      if (sub === "skill") {
+        const memoryId = parsed.positionals[3];
+        if (!memoryId) {
+          rt.stderr.write(
+            "Usage: secondary memory skill <brain> <memoryId> [--out .agents/skills/<slug>/SKILL.md]\n",
+          );
+          return 2;
+        }
+        const res = await client.beaconSkill(brain, memoryId);
+        if (asJson) emitJson(res);
+        else {
+          const content = String(res.content ?? "");
+          const outPath = flagStr(parsed.flags, "out");
+          if (outPath) {
+            const dir = outPath.includes("/") ? outPath.slice(0, outPath.lastIndexOf("/")) : ".";
+            if (dir && dir !== ".") mkdirSync(dir, { recursive: true });
+            writeFileSync(outPath, `${content}\n`, "utf8");
+            out(`Exported Agent Skill to ${outPath} (${String(res.slug ?? memoryId)})`);
+          } else {
+            out(content);
+          }
+        }
+        return 0;
+      }
       rt.stderr.write(`Unknown memory subcommand "${sub}". Run \`secondary --help\`.\n`);
+      return 2;
+    }
+
+    if (cmd === "beacon") {
+      const sub = parsed.positionals[1];
+      if (sub === "sessions" || sub === "overview" || !sub) {
+        const brain = flagStr(parsed.flags, "brain");
+        const limStr = flagStr(parsed.flags, "limit");
+        const res = brain
+          ? await client.beaconSessions(brain, limStr ? Number(limStr) : 30)
+          : await client.beaconOverview();
+        if (asJson) emitJson(res);
+        else {
+          const sessions = (res.sessions ?? []) as {
+            sessionId: string;
+            harness: string;
+            title: string;
+            brainId?: string;
+            eventCount: number;
+            findingCount: number;
+          }[];
+          if (!sessions.length) out("No Agent Beacon sessions recorded yet.");
+          for (const s of sessions) {
+            const scope = s.brainId ? `${s.brainId} | ` : "";
+            const alerts = s.findingCount ? ` | alerts:${s.findingCount}` : "";
+            out(
+              `- [${scope}${s.harness} | ${s.sessionId}] ${s.title} (${s.eventCount} events${alerts})`,
+            );
+          }
+        }
+        return 0;
+      }
+      if (sub === "scan") {
+        const filePath = parsed.positionals[2];
+        if (!filePath) {
+          rt.stderr.write("Usage: secondary beacon scan <runtime.jsonl|events.json|->\n");
+          return 2;
+        }
+        const raw =
+          filePath === "-" ? await readStreamText(rt.stdin) : readFileSync(filePath, "utf8");
+        const res = await client.beaconScan({ jsonl: raw });
+        if (asJson) emitJson(res);
+        else {
+          const findings = (res.findings ?? []) as {
+            severity: string;
+            ruleId: string;
+            title: string;
+          }[];
+          out(
+            `Scanned ${String(res.eventsScanned ?? 0)} event(s) (rustWasm=${String(res.rustWasm ?? false)}): ${findings.length} threat finding(s).`,
+          );
+          for (const f of findings) {
+            out(`  [${f.severity.toUpperCase()}] ${f.ruleId}: ${f.title}`);
+          }
+        }
+        return 0;
+      }
+      if (sub === "push") {
+        const filePath = parsed.positionals[2];
+        const brain = flagStr(parsed.flags, "brain") ?? "me";
+        if (!filePath) {
+          rt.stderr.write(
+            "Usage: secondary beacon push <runtime.jsonl|events.json|-> [--brain <id>] [--harness <name>] [--title '...']\n",
+          );
+          return 2;
+        }
+        const raw =
+          filePath === "-" ? await readStreamText(rt.stdin) : readFileSync(filePath, "utf8");
+        const res = await client.beaconIngest(brain, {
+          jsonl: raw,
+          ...(flagStr(parsed.flags, "session")
+            ? { sessionId: flagStr(parsed.flags, "session") }
+            : {}),
+          ...(flagStr(parsed.flags, "harness")
+            ? { harness: flagStr(parsed.flags, "harness") }
+            : {}),
+          ...(flagStr(parsed.flags, "title") ? { title: flagStr(parsed.flags, "title") } : {}),
+          ...(flagStr(parsed.flags, "repo") ? { repository: flagStr(parsed.flags, "repo") } : {}),
+          ...(flagStr(parsed.flags, "branch") ? { branch: flagStr(parsed.flags, "branch") } : {}),
+        });
+        if (asJson) emitJson(res);
+        else {
+          const ses = (res.session ?? {}) as { sessionId?: string; findingCount?: number };
+          out(
+            `Pushed ${String(res.eventsIngested ?? 0)} Beacon event(s) to ${brain} (session=${String(ses.sessionId ?? "")}, findings=${String(ses.findingCount ?? 0)})`,
+          );
+        }
+        return 0;
+      }
+      rt.stderr.write(
+        "Usage: secondary beacon <sessions|scan|push> [file] [--brain <id>] [--harness <name>]\n",
+      );
       return 2;
     }
 

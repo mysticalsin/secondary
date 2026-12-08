@@ -11,6 +11,7 @@ import {
   Clock,
   Cpu,
   Download,
+  FileCode2,
   GitBranch,
   History,
   Layers,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { ApiError } from "../../api";
+import { Modal } from "../../components/Modal";
 import { Await, Empty, ErrorBox } from "../../components/ui";
 import { useDraft } from "../../lib/autosave";
 import { swrInvalidate } from "../../lib/swr";
@@ -31,6 +33,8 @@ import { ago } from "../../lib/time";
 import { useApp } from "../../state";
 import { useApi } from "../../useApi";
 import {
+  type BeaconSkillExport,
+  beaconApi,
   type MemoryCausalChainResponse,
   type MemoryConflictHintView,
   type MemoryConflictPairView,
@@ -55,9 +59,23 @@ function downloadTextFile(filename: string, content: string, mime: string): void
 export function MemoryTab({ brainId }: { brainId: string }) {
   const { say } = useApp();
   const [subView, setSubView] = useState<"overview" | "timeline" | "conflicts">("overview");
+  const [skillPreview, setSkillPreview] = useState<BeaconSkillExport | null>(null);
+  const [exportingSkillId, setExportingSkillId] = useState<string | null>(null);
   const overview = useApi(() => memoryApi.overview(brainId), [brainId], {
     swrKey: `memory:${brainId}`,
   });
+
+  const onExportSkill = async (unitId: string) => {
+    setExportingSkillId(unitId);
+    try {
+      const skill = await beaconApi.exportSkill(brainId, unitId);
+      setSkillPreview(skill);
+    } catch (ex) {
+      say(ex instanceof ApiError ? ex.reason : "Could not export Agent Skill.");
+    } finally {
+      setExportingSkillId(null);
+    }
+  };
 
   // Lazy-loaded Timeline & Conflicts panels
   const [timelineItems, setTimelineItems] = useState<MemoryUnitView[] | null>(null);
@@ -1259,6 +1277,16 @@ export function MemoryTab({ brainId }: { brainId: string }) {
                             >
                               <GitBranch size={12} aria-hidden /> Trace
                             </button>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              disabled={exportingSkillId === u.id}
+                              onClick={() => void onExportSkill(u.id)}
+                              title="Compile this memory into a portable .agents/skills/<slug>/SKILL.md file"
+                            >
+                              <FileCode2 size={12} aria-hidden />{" "}
+                              {exportingSkillId === u.id ? "..." : "SKILL.md"}
+                            </button>
                             {d.canContribute ? (
                               <button
                                 type="button"
@@ -1327,6 +1355,37 @@ export function MemoryTab({ brainId }: { brainId: string }) {
           </>
         )}
       </Await>
+
+      {skillPreview ? (
+        <Modal
+          title={`Portable Agent Skill: ${skillPreview.path}`}
+          onClose={() => setSkillPreview(null)}
+        >
+          <div className="stack" style={{ gap: 10 }}>
+            <p className="muted small" style={{ margin: 0 }}>
+              Generated from verified {skillPreview.brainLabel} memory via Agent Beacon compiler.
+            </p>
+            <pre className="beacon-pre" style={{ maxHeight: 340, overflow: "auto" }}>
+              {skillPreview.content}
+            </pre>
+            <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                onClick={() =>
+                  downloadTextFile(
+                    `${skillPreview.slug}-SKILL.md`,
+                    skillPreview.content,
+                    "text/markdown;charset=utf-8",
+                  )
+                }
+              >
+                <Download size={14} aria-hidden /> Download SKILL.md
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </section>
   );
 }

@@ -13,6 +13,7 @@ import {
   Network,
   PanelLeftClose,
   Plug,
+  Radar,
   Scale,
   Settings,
 } from "lucide-react";
@@ -29,7 +30,7 @@ import { useApi } from "../useApi";
 import { ux2 } from "../uxv2/api";
 import { v3 } from "../views/brains/api";
 import type { NavBrain, NavItem } from "../views/brains/types";
-import { changesApi, federatedGraphApi, showcaseApi } from "../views/mcp/api";
+import { beaconApi, changesApi, federatedGraphApi, showcaseApi } from "../views/mcp/api";
 import { QUESTIONS_CHANGED } from "../views/waiting/events";
 import { wikiApi } from "../views/wiki/api";
 
@@ -254,8 +255,8 @@ function UserMenu() {
 export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: () => void }) {
   const { t, lang } = useI18n();
   const { me, epoch } = useApp();
-  const nav = useApi(() => v3.nav(), []);
-  const waiting = useApi(() => ux2.questions(), []);
+  const nav = useApi(() => v3.nav(), [epoch], { swrKey: `${epoch}:brains:nav` });
+  const waiting = useApi(() => ux2.questions(), [epoch], { swrKey: `${epoch}:waiting:list` });
   useEffect(() => {
     const again = () => waiting.reload();
     window.addEventListener(QUESTIONS_CHANGED, again);
@@ -292,6 +293,9 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
   };
   const prefetchShowcase = () => {
     swrPrefetch(`${epoch}:brains:showcase`, () => showcaseApi.get());
+  };
+  const prefetchBeacon = () => {
+    swrPrefetch(`${epoch}:beacon:overview`, () => beaconApi.overview());
   };
   void me;
   return (
@@ -353,6 +357,19 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
               <FileDiff size={16} aria-hidden />
               <span className="lbl">
                 {lang === "fr" ? "Changements & Diffs .md" : "Changes & MD Diffs"}
+              </span>
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
+              to="/beacon"
+              className="nrow"
+              onMouseEnter={prefetchBeacon}
+              onFocus={prefetchBeacon}
+            >
+              <Radar size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Agent Beacon & Sécurité" : "Agent Beacon"}
               </span>
             </NavLink>
           </li>

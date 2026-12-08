@@ -28,10 +28,13 @@ import { aiRoutes } from "./ai/routes.ts";
 import { appendReceipt, fetchReceipts, newReceiptId, type Receipt } from "./audit.ts";
 import { tokenRoutes } from "./auth/tokens.ts";
 import { authenticate, requireOrg, viewOf } from "./auth.ts";
+import { beaconRoutes } from "./beacon/routes.ts";
 import { brainsRoutes } from "./brains/index.ts";
 import { checkSourceAccess, NOT_CONFIRMED, SOURCE_ITEM_ID } from "./connector.ts";
 import { MAX_PROMPT, planView } from "./genui.ts";
 import { humanIdsOf } from "./human.ts";
+import { bumpTenantCache } from "./lib/fast-cache.ts";
+import { rustEngineInfo } from "./lib/rust.ts";
 import { mcpHubRoutes } from "./mcp-hub/routes.ts";
 import { memoryRoutes } from "./memory/routes.ts";
 import { readiness } from "./observe.ts";
@@ -399,7 +402,15 @@ export function v1Routes(deps: AppDeps): Hono<AppEnv> {
   v1.use("*", limitBody, mutationGuard);
 
   // Unauthenticated: liveness only, no data.
-  v1.get("/health", (c) => c.json({ ok: true, env: c.env.ENVIRONMENT, version: VERSION }));
+  v1.get("/health", (c) => {
+    const rust = rustEngineInfo();
+    return c.json({
+      ok: true,
+      env: c.env.ENVIRONMENT,
+      version: VERSION,
+      engine: { rustWasm: rust.active, version: rust.version },
+    });
+  });
 
   // Readiness: Durable Object and R2 reachability. No data, no identity, answers are cached for 5 s.
   v1.get("/ready", async (c) => {
@@ -409,6 +420,14 @@ export function v1Routes(deps: AppDeps): Hono<AppEnv> {
 
   v1.use("*", authenticate(deps));
   v1.use("*", switchGate);
+  // Immediately invalidate per-tenant isolate read cache on any mutating request.
+  v1.use("*", async (c, next) => {
+    await next();
+    const m = c.req.method;
+    if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") {
+      bumpTenantCache(sess(c).tenantId);
+    }
+  });
   v1.route("/admin", opsAdminRoutes(deps));
 
   // Governance console (B2 GOV): roles, memberships, requests, elevation, NDA grants, audit viewer.
@@ -1170,6 +1189,7 @@ export function v1Routes(deps: AppDeps): Hono<AppEnv> {
   v1.route("/", agentRoutes(deps)); // v6 My Agent: adaptive profile, GenUI data, turn stream and saved views
   v1.route("/", mcpHubRoutes(deps)); // Universal External MCP Connector Hub
   v1.route("/", memoryRoutes(deps)); // Hybrid Hindsight-Grade Enterprise Brain Memory Engine
+  v1.route("/", beaconRoutes(deps)); // Agent Beacon Cross-Harness Telemetry, Threat Engine & Skill Loop
   v1.route("/", enterpriseRoutes(deps)); // Enterprise rules, dynamic workspaces, bootstrap & operate console
   v1.route("/", tokenRoutes()); // Scoped Personal Access Tokens for CLI & local stdio MCP bridges
 

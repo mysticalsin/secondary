@@ -110,6 +110,13 @@ const TOKEN_ROUTES: readonly { method: string; path: RegExp; scope: ApiTokenScop
   { method: "GET", path: /^\/v1\/mcp-hub\/logs$/, scope: READ },
   // Read-only invoke (mcp-hub enforces read-safe tools only when caller lacks secondary.mcp)
   { method: "POST", path: /^\/v1\/mcp-hub\/connections\/[^/]+\/invoke$/, scope: READ },
+  // Agent Beacon cross-harness telemetry, scanner & skill export (candidate review is NEVER allowed for PATs)
+  { method: "GET", path: /^\/v1\/beacon\/overview$/, scope: READ },
+  { method: "POST", path: /^\/v1\/beacon\/scan$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/sessions$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/sessions\/[^/]+$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/candidates$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/skills\/[^/]+$/, scope: READ },
 
   // ---- secondary.contribute ----
   { method: "POST", path: /^\/v1\/wiki\/[^/]+\/propose$/, scope: CONTRIBUTE },
@@ -124,6 +131,13 @@ const TOKEN_ROUTES: readonly { method: string; path: RegExp; scope: ApiTokenScop
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/consolidate$/, scope: CONTRIBUTE },
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/mental-models$/, scope: CONTRIBUTE },
   { method: "POST", path: /^\/v1\/brains\/[^/]+\/memory\/directives$/, scope: CONTRIBUTE },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/beacon\/ingest$/, scope: CONTRIBUTE },
+  {
+    method: "POST",
+    path: /^\/v1\/brains\/[^/]+\/beacon\/sessions\/[^/]+\/distill$/,
+    scope: CONTRIBUTE,
+  },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/beacon\/candidates$/, scope: CONTRIBUTE },
   { method: "POST", path: /^\/v1\/personal\/items\/[^/]+\/contribute$/, scope: CONTRIBUTE },
   { method: "POST", path: /^\/v1\/mcp-hub\/connections\/[^/]+\/preview$/, scope: CONTRIBUTE },
   { method: "POST", path: /^\/v1\/mcp-hub\/connections\/[^/]+\/store$/, scope: CONTRIBUTE },

@@ -347,4 +347,29 @@ describe("Living Brain Memory Workbench, Undo-over-Confirm & Keyboard Shortcuts"
     // Crucial stability invariant: no sidebar/home/widget requests cascade after 403
     expect(calledUrls).toEqual(["/v1/me"]);
   });
+
+  it("renders Agent Beacon Console (/beacon) with Rust WASM status, trace replay, human candidate approval -> SKILL.md modal, and live scanner", async () => {
+    mountApp("/beacon", "ceo");
+    expect(await screen.findByTestId("beacon-hub")).toBeInTheDocument();
+    expect(await screen.findByText(/Rust WASM v100/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/pnpm --filter @secondary\/rust-core build/i),
+    ).toBeInTheDocument();
+
+    // Switch to Review-Gated Learning tab and approve a candidate into Living Memory -> opens SKILL.md modal
+    fireEvent.click(screen.getByRole("tab", { name: /Review-Gated Learning/i }));
+    expect(
+      await screen.findByText(/Run Rust WASM inside Workers edge via CompiledWasm/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Approve to Living Memory/i }));
+    const modal = await screen.findByTestId("beacon-skill-modal");
+    expect(modal).toHaveTextContent(/run-rust-wasm-via-compiledwasm/i);
+
+    // Close modal, open Threat Detections & Scanner tab, and run dry-run Rust WASM scan
+    fireEvent.click(screen.getByRole("button", { name: /Close/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /Threat Detections & Scanner/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Dry-Run Scan \(Rust WASM\)/i }));
+    const scanOut = await screen.findByTestId("beacon-scan-result");
+    expect(scanOut).toHaveTextContent(/mcp-poisoned-tool-description/i);
+  });
 });

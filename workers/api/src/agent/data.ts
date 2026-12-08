@@ -26,9 +26,11 @@ import {
   type PageIn,
 } from "../brains/insights.ts";
 import { DAY, TEMPLATES } from "../brains/model.ts";
-import type { Brain } from "../brains/open.ts";
+import { admittedBrainParams, type Brain } from "../brains/open.ts";
 import { SKIP_TYPES, seeBrains } from "../brains/shared.ts";
 import { mapBatchedSettled } from "../lib/batch.ts";
+import { withFastCache } from "../lib/fast-cache.ts";
+import { rustEngineInfo, rustScoreMemoryHealth } from "../lib/rust.ts";
 import {
   authorizedMcpConnections,
   authorizedRecipesAndLogsForConnection,
@@ -40,7 +42,12 @@ import { bad, type C, notFound, sess } from "../ux/util.ts";
 import { canGlobal, filterMarkdown, readableMany } from "../wiki/routes.ts";
 import { citationsOf, kindOfSubject, summaryOf, titleOfSubject } from "../wiki/text.ts";
 import { type ExcomFocus, resolveExcomBriefFromSnap } from "./excom.ts";
-import { buildProfileSnapshot, extractTopicsFromSeen, type ProfileSnapshot } from "./profile.ts";
+import {
+  buildProfileSnapshot,
+  buildProfileSnapshotFast,
+  extractTopicsFromSeen,
+  type ProfileSnapshot,
+} from "./profile.ts";
 import { admittedBrains } from "./turn.ts";
 
 const BIZ_BRAIN_RE = /\b(bid|sales|commercial|offer|pre-?sales|marketing|demand|pipeline)\b/i;
@@ -675,13 +682,15 @@ export function agentDataRoutes(): Hono<AppEnv> {
 
   r.get("/agent/profile", async (c) => {
     const lang = c.req.query("lang") === "fr" ? "fr" : "en";
-    const brains = await admittedBrains(c);
-    const snap = await buildProfileSnapshot(c, brains, lang);
+    const { data } = await withFastCache(c, `profile:${lang}`, async () => {
+      const snap = await buildProfileSnapshotFast(c, lang);
+      return snap.profile;
+    });
     c.header("Cache-Control", "no-store");
-    return c.json(snap.profile);
+    return c.json(data);
   });
 
-  // ---- 2. Zero-Waterfall Batched Adaptive Home (1 HTTP RTT, full server-side leaf hydration) ----
+  // ---- 2. Zero-Waterfall Batched Adaptive Home (1 HTTP RTT, 1 DO RPC wave, Rust WASM) ----
 
   r.get("/agent/adaptive-home", async (c) => {
     const t0 = performance.now();
@@ -692,234 +701,259 @@ export function agentDataRoutes(): Hono<AppEnv> {
     const lensParsed = DomainLens.safeParse(rawLens);
     const lens: DomainLensId = lensParsed.success ? lensParsed.data : "auto";
 
-    const brains = await admittedBrains(c);
-    const snap = await buildProfileSnapshot(c, brains, lang);
-    const tProfile = performance.now();
+    const { data: payload, hit } = await withFastCache(
+      c,
+      `adaptive-home:${lens}:${lang}`,
+      async () => {
+        // Preload Living Memory for prioritized brains in the EXACT SAME single DO RPC wave
+        // so ExcomBrief and MemoryPulse hydrate with ZERO extra Durable Object RPCs!
+        const memRank = (id: string) => {
+          const idx = MEMORY_PRIORITY_IDS.indexOf(id);
+          return idx === -1 ? (id === "me" ? 500 : 100) : idx;
+        };
+        const memIds = new Set(
+          admittedBrainParams(c)
+            .map((p) => p.param)
+            .sort((a, z) => memRank(a) - memRank(z) || a.localeCompare(z))
+            .slice(0, 32),
+        );
 
-    const refs: BrainRef[] = brains.map((b) => ({
-      id: b.param,
-      name: b.label,
-      type: b.facts.type,
-    }));
+        const snap = await buildProfileSnapshotFast(c, lang, { includeMemIds: memIds });
+        const tProfile = performance.now();
+        const brains = snap.seen.map((x) => x.brain);
 
-    const planned = planAdaptiveHome({
-      profile: snap.profile,
-      lens,
-      brains: refs,
-      lang,
-    });
-    const parsed = viewOfProgram(planned.program);
-    const admittedMap = new Map(brains.map((b) => [b.param, b]));
-    const mcpMap = new Map(snap.mcpConnections.map((m) => [m.id, m]));
-    const locked = lockTree(
-      parsed.root,
-      (id) => admittedMap.has(id),
-      (cid) => mcpMap.has(cid),
+        const refs: BrainRef[] = brains.map((b) => ({
+          id: b.param,
+          name: b.label,
+          type: b.facts.type,
+        }));
+
+        const planned = planAdaptiveHome({
+          profile: snap.profile,
+          lens,
+          brains: refs,
+          lang,
+        });
+        const parsed = viewOfProgram(planned.program);
+        const admittedMap = new Map(brains.map((b) => [b.param, b]));
+        const mcpMap = new Map(snap.mcpConnections.map((m) => [m.id, m]));
+        const locked = lockTree(
+          parsed.root,
+          (id) => admittedMap.has(id),
+          (cid) => mcpMap.has(cid),
+        );
+
+        // Walk every locked leaf and hydrate its exact frontend cache key in parallel!
+        const hydrated: Record<string, unknown> = {};
+        const leaves = collectLeaves(locked.tree);
+        const asyncTasks: Promise<void>[] = [];
+        const radarCache = new Map<string, Promise<Awaited<ReturnType<typeof radarAxesFor>>>>();
+        const getRadar = (bid: string) => {
+          let p = radarCache.get(bid);
+          if (!p) {
+            const b = admittedMap.get(bid);
+            p = b ? radarAxesFor(c, b, now) : Promise.resolve(null);
+            radarCache.set(bid, p);
+          }
+          return p;
+        };
+
+        for (const leaf of leaves) {
+          const p = leaf.props as Record<string, unknown>;
+          if (leaf.type === "StatusStrip") {
+            const scope = typeof p.scope === "string" ? p.scope : "all";
+            const key = `status|${scope}`;
+            if (!(key in hydrated)) hydrated[key] = resolveStatusFromSnap(snap, scope);
+          } else if (leaf.type === "FactBoard") {
+            const category = (typeof p.category === "string" ? p.category : "all") as
+              | "risks"
+              | "decisions"
+              | "commitments"
+              | "all";
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const limit = typeof p.limit === "number" ? p.limit : 10;
+            const q = new URLSearchParams({ category, limit: String(limit) });
+            if (brain) q.set("brain", brain);
+            const key = `facts|${q.toString()}`;
+            if (!(key in hydrated))
+              hydrated[key] = resolveFactsFromSnap(snap, category, brain, limit);
+          } else if (leaf.type === "CollectionFeed") {
+            const collection = typeof p.collection === "string" ? p.collection : "topic";
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const limit = typeof p.limit === "number" ? p.limit : 8;
+            const q = new URLSearchParams({ collection, limit: String(limit) });
+            if (brain) q.set("brain", brain);
+            const key = `col|${q.toString()}`;
+            if (!(key in hydrated))
+              hydrated[key] = resolveCollectionFromSnap(snap, collection, brain, limit);
+          } else if (leaf.type === "KnowledgeGaps") {
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const limit = typeof p.limit === "number" ? p.limit : 8;
+            const q = new URLSearchParams({ limit: String(limit) });
+            if (brain) q.set("brain", brain);
+            const key = `gaps|${q.toString()}`;
+            if (!(key in hydrated)) hydrated[key] = resolveGapsFromSnap(snap, brain, limit, now);
+          } else if (leaf.type === "ActionQueue") {
+            const scope = typeof p.scope === "string" ? p.scope : "all";
+            const limit = typeof p.limit === "number" ? p.limit : 6;
+            const q = new URLSearchParams({ scope, limit: String(limit) });
+            const key = `actions|${q.toString()}`;
+            if (!(key in hydrated)) hydrated[key] = resolveActionsFromSnap(snap, scope, limit, now);
+          } else if (leaf.type === "TopicCloud") {
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const limit = typeof p.limit === "number" ? p.limit : 16;
+            const q = new URLSearchParams({ limit: String(limit) });
+            if (brain) q.set("brain", brain);
+            const key = `topics|${q.toString()}`;
+            if (!(key in hydrated)) hydrated[key] = resolveTopicsFromSnap(snap, brain, limit);
+          } else if (leaf.type === "HealthMatrix") {
+            const scope = typeof p.scope === "string" ? p.scope : "all";
+            const limit = typeof p.limit === "number" ? p.limit : 12;
+            const q = new URLSearchParams({ scope, limit: String(limit) });
+            const key = `matrix|${q.toString()}`;
+            if (!(key in hydrated)) hydrated[key] = resolveMatrixFromSnap(snap, scope, limit, now);
+          } else if (leaf.type === "ReviewQueue") {
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const key = `questions|${brain ?? ""}`;
+            if (!(key in hydrated)) {
+              hydrated[key] = resolveReviewQueueFromSnap(snap, brain);
+            }
+          } else if (leaf.type === "RadarChart" && typeof p.brain === "string") {
+            const bid = p.brain;
+            const cmp = typeof p.compareBrain === "string" ? p.compareBrain : undefined;
+            const q = new URLSearchParams({ brain: bid });
+            if (cmp) q.set("compareBrain", cmp);
+            const key = `radar|${q.toString()}`;
+            if (!(key in hydrated)) {
+              hydrated[key] = null;
+              asyncTasks.push(
+                Promise.all([getRadar(bid), cmp ? getRadar(cmp) : Promise.resolve(null)]).then(
+                  ([primary, compare]) => {
+                    if (primary) hydrated[key] = { primary, compare };
+                    else delete hydrated[key];
+                  },
+                ),
+              );
+            }
+          } else if (leaf.type === "MemoryPulse") {
+            const brain = typeof p.brain === "string" ? p.brain : undefined;
+            const limit = typeof p.limit === "number" ? p.limit : 8;
+            const q = new URLSearchParams({ limit: String(limit) });
+            if (brain) q.set("brain", brain);
+            const key = `mempulse|${q.toString()}`;
+            if (!(key in hydrated)) {
+              hydrated[key] = null;
+              const targetBrains = brain
+                ? snap.seen.filter((x) => x.brain.param === brain).map((x) => x.brain)
+                : snap.seen.map((x) => x.brain);
+              asyncTasks.push(
+                resolveMemoryPulse(c, targetBrains, limit, snap).then((res) => {
+                  hydrated[key] = res;
+                }),
+              );
+            }
+          } else if (leaf.type === "ExcomBrief") {
+            const focus: ExcomFocus =
+              p.focus === "risks" || p.focus === "conflicts" || p.focus === "decisions"
+                ? p.focus
+                : "all";
+            const limit = typeof p.limit === "number" ? p.limit : 6;
+            const q = new URLSearchParams({ focus, limit: String(limit) });
+            const key = `excom-brief|${q.toString()}`;
+            if (!(key in hydrated)) {
+              hydrated[key] = null;
+              asyncTasks.push(
+                resolveExcomBriefFromSnap(c, snap, focus, limit).then((res) => {
+                  hydrated[key] = res;
+                }),
+              );
+            }
+          } else if (leaf.type === "McpFeed" && typeof p.connectionId === "string") {
+            const cid = p.connectionId;
+            const limit = typeof p.limit === "number" ? p.limit : 8;
+            const conn = mcpMap.get(cid);
+            const key = `mcpfeed|${cid}|${limit}`;
+            if (conn && !(key in hydrated)) {
+              hydrated[key] = null;
+              asyncTasks.push(
+                authorizedRecipesAndLogsForConnection(c, conn, limit).then(
+                  ({ recipes, logs, canManage }) => {
+                    hydrated[key] = {
+                      connection: presentConnection(conn, canManage),
+                      recipes,
+                      logs: logs.map((l) => ({ ...l, at: new Date(l.at).toISOString() })),
+                    };
+                  },
+                ),
+              );
+            }
+          }
+        }
+
+        if (asyncTasks.length) await Promise.all(asyncTasks);
+        const tHydrate = performance.now();
+
+        // Recent changes across admitted brains (top 12, zero extra round trips from client!)
+        const recentChanges = snap.seen
+          .flatMap((x) =>
+            x.visible
+              .filter((p) => !SKIP_TYPES.has(p.type))
+              .map((p) => ({
+                brainId: x.brain.param,
+                brainName: x.brain.label,
+                pageId: p.id,
+                title: p.title,
+                type: p.type,
+                updatedAt: new Date(p.updatedAt).toISOString(),
+                updatedMs: p.updatedAt,
+              })),
+          )
+          .sort((a, b) => b.updatedMs - a.updatedMs)
+          .slice(0, 12)
+          .map(({ updatedMs: _m, ...rest }) => rest);
+
+        const brainSummary = snap.seen.map((x) => ({
+          id: x.brain.param,
+          name: x.brain.label,
+          type: x.brain.facts.type,
+          template: x.template,
+          pages: x.visible.length,
+          health: x.health.score,
+          pending: snap.pendingByBrain.get(x.brain.param) ?? 0,
+          gaps: snap.gapsByBrain.get(x.brain.param) ?? 0,
+        }));
+
+        const profileMs = Math.max(0.1, Number((tProfile - t0).toFixed(1)));
+        const hydrateMs = Math.max(0.1, Number((tHydrate - tProfile).toFixed(1)));
+        const totalMs = Math.max(0.1, Number((tHydrate - t0).toFixed(1)));
+
+        return {
+          profile: snap.profile,
+          lens,
+          activeLens: planned.activeLens as ActiveLensId,
+          secondaryLens: planned.secondaryLens,
+          hybrid: planned.hybrid,
+          title: planned.title,
+          program: planned.program,
+          tree: locked.tree,
+          brains: brainSummary,
+          recentChanges,
+          hydrated,
+          timingMs: { profile: profileMs, hydrate: hydrateMs, total: totalMs },
+          generatedAt: new Date(now).toISOString(),
+        };
+      },
     );
 
-    // Walk every locked leaf and hydrate its exact frontend cache key in parallel!
-    const hydrated: Record<string, unknown> = {};
-    const leaves = collectLeaves(locked.tree);
-    const asyncTasks: Promise<void>[] = [];
-    const radarCache = new Map<string, Promise<Awaited<ReturnType<typeof radarAxesFor>>>>();
-    const getRadar = (bid: string) => {
-      let p = radarCache.get(bid);
-      if (!p) {
-        const b = admittedMap.get(bid);
-        p = b ? radarAxesFor(c, b, now) : Promise.resolve(null);
-        radarCache.set(bid, p);
-      }
-      return p;
-    };
-
-    for (const leaf of leaves) {
-      const p = leaf.props as Record<string, unknown>;
-      if (leaf.type === "StatusStrip") {
-        const scope = typeof p.scope === "string" ? p.scope : "all";
-        const key = `status|${scope}`;
-        if (!(key in hydrated)) hydrated[key] = resolveStatusFromSnap(snap, scope);
-      } else if (leaf.type === "FactBoard") {
-        const category = (typeof p.category === "string" ? p.category : "all") as
-          | "risks"
-          | "decisions"
-          | "commitments"
-          | "all";
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const limit = typeof p.limit === "number" ? p.limit : 10;
-        const q = new URLSearchParams({ category, limit: String(limit) });
-        if (brain) q.set("brain", brain);
-        const key = `facts|${q.toString()}`;
-        if (!(key in hydrated)) hydrated[key] = resolveFactsFromSnap(snap, category, brain, limit);
-      } else if (leaf.type === "CollectionFeed") {
-        const collection = typeof p.collection === "string" ? p.collection : "topic";
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const limit = typeof p.limit === "number" ? p.limit : 8;
-        const q = new URLSearchParams({ collection, limit: String(limit) });
-        if (brain) q.set("brain", brain);
-        const key = `col|${q.toString()}`;
-        if (!(key in hydrated))
-          hydrated[key] = resolveCollectionFromSnap(snap, collection, brain, limit);
-      } else if (leaf.type === "KnowledgeGaps") {
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const limit = typeof p.limit === "number" ? p.limit : 8;
-        const q = new URLSearchParams({ limit: String(limit) });
-        if (brain) q.set("brain", brain);
-        const key = `gaps|${q.toString()}`;
-        if (!(key in hydrated)) hydrated[key] = resolveGapsFromSnap(snap, brain, limit, now);
-      } else if (leaf.type === "ActionQueue") {
-        const scope = typeof p.scope === "string" ? p.scope : "all";
-        const limit = typeof p.limit === "number" ? p.limit : 6;
-        const q = new URLSearchParams({ scope, limit: String(limit) });
-        const key = `actions|${q.toString()}`;
-        if (!(key in hydrated)) hydrated[key] = resolveActionsFromSnap(snap, scope, limit, now);
-      } else if (leaf.type === "TopicCloud") {
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const limit = typeof p.limit === "number" ? p.limit : 16;
-        const q = new URLSearchParams({ limit: String(limit) });
-        if (brain) q.set("brain", brain);
-        const key = `topics|${q.toString()}`;
-        if (!(key in hydrated)) hydrated[key] = resolveTopicsFromSnap(snap, brain, limit);
-      } else if (leaf.type === "HealthMatrix") {
-        const scope = typeof p.scope === "string" ? p.scope : "all";
-        const limit = typeof p.limit === "number" ? p.limit : 12;
-        const q = new URLSearchParams({ scope, limit: String(limit) });
-        const key = `matrix|${q.toString()}`;
-        if (!(key in hydrated)) hydrated[key] = resolveMatrixFromSnap(snap, scope, limit, now);
-      } else if (leaf.type === "ReviewQueue") {
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const key = `questions|${brain ?? ""}`;
-        if (!(key in hydrated)) {
-          hydrated[key] = resolveReviewQueueFromSnap(snap, brain);
-        }
-      } else if (leaf.type === "RadarChart" && typeof p.brain === "string") {
-        const bid = p.brain;
-        const cmp = typeof p.compareBrain === "string" ? p.compareBrain : undefined;
-        const q = new URLSearchParams({ brain: bid });
-        if (cmp) q.set("compareBrain", cmp);
-        const key = `radar|${q.toString()}`;
-        if (!(key in hydrated)) {
-          hydrated[key] = null;
-          asyncTasks.push(
-            Promise.all([getRadar(bid), cmp ? getRadar(cmp) : Promise.resolve(null)]).then(
-              ([primary, compare]) => {
-                if (primary) hydrated[key] = { primary, compare };
-                else delete hydrated[key];
-              },
-            ),
-          );
-        }
-      } else if (leaf.type === "MemoryPulse") {
-        const brain = typeof p.brain === "string" ? p.brain : undefined;
-        const limit = typeof p.limit === "number" ? p.limit : 8;
-        const q = new URLSearchParams({ limit: String(limit) });
-        if (brain) q.set("brain", brain);
-        const key = `mempulse|${q.toString()}`;
-        if (!(key in hydrated)) {
-          hydrated[key] = null;
-          const targetBrains = brain
-            ? snap.seen.filter((x) => x.brain.param === brain).map((x) => x.brain)
-            : snap.seen.map((x) => x.brain);
-          asyncTasks.push(
-            resolveMemoryPulse(c, targetBrains, limit).then((res) => {
-              hydrated[key] = res;
-            }),
-          );
-        }
-      } else if (leaf.type === "ExcomBrief") {
-        const focus: ExcomFocus =
-          p.focus === "risks" || p.focus === "conflicts" || p.focus === "decisions"
-            ? p.focus
-            : "all";
-        const limit = typeof p.limit === "number" ? p.limit : 6;
-        const q = new URLSearchParams({ focus, limit: String(limit) });
-        const key = `excom-brief|${q.toString()}`;
-        if (!(key in hydrated)) {
-          hydrated[key] = null;
-          asyncTasks.push(
-            resolveExcomBriefFromSnap(c, snap, focus, limit).then((res) => {
-              hydrated[key] = res;
-            }),
-          );
-        }
-      } else if (leaf.type === "McpFeed" && typeof p.connectionId === "string") {
-        const cid = p.connectionId;
-        const limit = typeof p.limit === "number" ? p.limit : 8;
-        const conn = mcpMap.get(cid);
-        const key = `mcpfeed|${cid}|${limit}`;
-        if (conn && !(key in hydrated)) {
-          hydrated[key] = null;
-          asyncTasks.push(
-            authorizedRecipesAndLogsForConnection(c, conn, limit).then(
-              ({ recipes, logs, canManage }) => {
-                hydrated[key] = {
-                  connection: presentConnection(conn, canManage),
-                  recipes,
-                  logs: logs.map((l) => ({ ...l, at: new Date(l.at).toISOString() })),
-                };
-              },
-            ),
-          );
-        }
-      }
-    }
-
-    if (asyncTasks.length) await Promise.all(asyncTasks);
-    const tHydrate = performance.now();
-
-    // Recent changes across admitted brains (top 12, zero extra round trips from client!)
-    const recentChanges = snap.seen
-      .flatMap((x) =>
-        x.visible
-          .filter((p) => !SKIP_TYPES.has(p.type))
-          .map((p) => ({
-            brainId: x.brain.param,
-            brainName: x.brain.label,
-            pageId: p.id,
-            title: p.title,
-            type: p.type,
-            updatedAt: new Date(p.updatedAt).toISOString(),
-            updatedMs: p.updatedAt,
-          })),
-      )
-      .sort((a, b) => b.updatedMs - a.updatedMs)
-      .slice(0, 12)
-      .map(({ updatedMs: _m, ...rest }) => rest);
-
-    const brainSummary = snap.seen.map((x) => ({
-      id: x.brain.param,
-      name: x.brain.label,
-      type: x.brain.facts.type,
-      template: x.template,
-      pages: x.visible.length,
-      health: x.health.score,
-      pending: snap.pendingByBrain.get(x.brain.param) ?? 0,
-      gaps: snap.gapsByBrain.get(x.brain.param) ?? 0,
-    }));
-
-    const profileMs = Math.max(0.1, Number((tProfile - t0).toFixed(1)));
-    const hydrateMs = Math.max(0.1, Number((tHydrate - tProfile).toFixed(1)));
-    const totalMs = Math.max(0.1, Number((tHydrate - t0).toFixed(1)));
-
+    const elapsed = Math.max(0.1, Number((performance.now() - t0).toFixed(1)));
+    const rust = rustEngineInfo();
+    const timingMs = hit ? { profile: 0.1, hydrate: 0.1, total: elapsed } : payload.timingMs;
     c.header("Cache-Control", "no-store");
     c.header(
       "Server-Timing",
-      `profile;dur=${profileMs}, hydrate;dur=${hydrateMs}, total;dur=${totalMs}`,
+      `profile;dur=${timingMs.profile}, hydrate;dur=${timingMs.hydrate}, rust_wasm;desc="v${rust.version}", total;dur=${timingMs.total};desc="${hit ? "hit" : "miss"}"`,
     );
-    return c.json({
-      profile: snap.profile,
-      lens,
-      activeLens: planned.activeLens as ActiveLensId,
-      secondaryLens: planned.secondaryLens,
-      hybrid: planned.hybrid,
-      title: planned.title,
-      program: planned.program,
-      tree: locked.tree,
-      brains: brainSummary,
-      recentChanges,
-      hydrated,
-      timingMs: { profile: profileMs, hydrate: hydrateMs, total: totalMs },
-      generatedAt: new Date(now).toISOString(),
-    });
+    return c.json({ ...payload, timingMs });
   });
 
   // ---- 3. StatusStrip data ----
@@ -1089,13 +1123,24 @@ export function agentDataRoutes(): Hono<AppEnv> {
   // ---- 12. MemoryPulse data (Standing Mental Models, Consolidated Observations & Directives) ----
 
   r.get("/agent/data/memory-pulse", async (c) => {
+    const t0 = performance.now();
     const brainFilter = c.req.query("brain");
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "8", 10) || 8, 1), 12);
     const brains = await admittedBrains(c);
     const targetBrains = brainFilter ? brains.filter((b) => b.param === brainFilter) : brains;
     if (brainFilter && !targetBrains.length) throw notFound();
+    const { data, hit } = await withFastCache(
+      c,
+      `memory-pulse:${brainFilter ?? "all"}:${limit}`,
+      () => resolveMemoryPulse(c, targetBrains, limit),
+    );
+    const rust = rustEngineInfo();
     c.header("Cache-Control", "no-store");
-    return c.json(await resolveMemoryPulse(c, targetBrains, limit));
+    c.header(
+      "Server-Timing",
+      `memory_pulse;dur=${Math.max(0.1, Number((performance.now() - t0).toFixed(1)))};desc="${hit ? "hit" : "miss"}", rust_wasm;desc="v${rust.version}"`,
+    );
+    return c.json(data);
   });
 
   return r;
@@ -1118,7 +1163,12 @@ const MEMORY_PRIORITY_IDS = [
   "d_sus",
 ];
 
-async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number) {
+async function resolveMemoryPulse(
+  c: C,
+  brains: readonly Brain[],
+  limit: number,
+  snap?: ProfileSnapshot,
+) {
   const rankOf = (id: string) => {
     const idx = MEMORY_PRIORITY_IDS.indexOf(id);
     return idx === -1 ? (id === "me" ? 500 : 100) : idx;
@@ -1176,13 +1226,33 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
 
   await mapBatchedSettled(
     scope,
-    8,
+    24,
     async (b) => {
-      const bundle = await b.stub.brainMemoryHealthBundle(24);
-      const stats = bundle.stats;
-      const rawUnits = bundle.units;
-      const rawConflicts = bundle.conflicts;
-      const gaps = bundle.gaps;
+      const preloaded = snap?.memByBrain.get(b.param);
+      let stats: Awaited<ReturnType<Brain["stub"]["brainMemoryHealthBundle"]>>["stats"];
+      let safeUnits: Awaited<ReturnType<Brain["stub"]["brainMemoryHealthBundle"]>>["units"];
+      let safeConflicts: Awaited<ReturnType<Brain["stub"]["brainMemoryHealthBundle"]>>["conflicts"];
+      let gaps: Awaited<ReturnType<Brain["stub"]["brainMemoryHealthBundle"]>>["gaps"];
+
+      if (preloaded) {
+        stats = preloaded.stats;
+        safeUnits = preloaded.units;
+        safeConflicts = preloaded.conflicts;
+        gaps = snap?.gapsListByBrain.get(b.param) ?? [];
+      } else {
+        const bundle = await b.stub.brainMemoryHealthBundle(24);
+        stats = bundle.stats;
+        gaps = bundle.gaps;
+        safeUnits = await filterReadableUnits(c, b, bundle.units);
+        const conflictUnits = bundle.conflicts.flatMap((pair) => [pair.newer, pair.older]);
+        const safeConflictUnits = conflictUnits.length
+          ? await filterReadableUnits(c, b, conflictUnits)
+          : [];
+        const okConflictIds = new Set(safeConflictUnits.map((u) => u.id));
+        safeConflicts = bundle.conflicts.filter(
+          (pair) => okConflictIds.has(pair.newer.id) && okConflictIds.has(pair.older.id),
+        );
+      }
 
       const memCount = stats.counts.world + stats.counts.experience;
       totals.mentalModels += stats.counts.mental_model;
@@ -1191,17 +1261,6 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
       totals.entities += stats.entities;
       totals.directives += stats.counts.directive;
       openGaps += gaps.length;
-
-      // Source-ACL filter every memory unit & conflict pair strictly for this caller
-      const safeUnits = await filterReadableUnits(c, b, rawUnits);
-      const conflictUnits = rawConflicts.flatMap((pair) => [pair.newer, pair.older]);
-      const safeConflictUnits = conflictUnits.length
-        ? await filterReadableUnits(c, b, conflictUnits)
-        : [];
-      const okConflictIds = new Set(safeConflictUnits.map((u) => u.id));
-      const safeConflicts = rawConflicts.filter(
-        (pair) => okConflictIds.has(pair.newer.id) && okConflictIds.has(pair.older.id),
-      );
       unresolvedConflicts += safeConflicts.length;
 
       if (memCount > 0) {
@@ -1334,10 +1393,27 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
     "memory_pulse",
   );
 
-  // Compute 4-axis Memory Health score (0..100)
-  const consistency = Math.max(0, 100 - unresolvedConflicts * 12);
-  const consolidation =
-    activeMemoryBrains === 0
+  // Compute 4-axis Memory Health score (0..100) in compiled Rust WASM (with deterministic fallback)
+  const threshold = 75;
+  const rustHealth = rustScoreMemoryHealth({
+    activeFacts: activeFactCount,
+    activeObs: totals.observations,
+    activeModels: totals.mentalModels,
+    activeDirs: totals.directives,
+    unresolvedConflicts,
+    weakFacts: uncorroboratedFacts,
+    openGaps,
+    activeBrains: activeMemoryBrains,
+    consolidatedBrains,
+    totalBrains: scope.length,
+  });
+
+  const consistency = rustHealth
+    ? rustHealth.breakdown.consistency
+    : Math.max(0, 100 - unresolvedConflicts * 12);
+  const consolidation = rustHealth
+    ? rustHealth.breakdown.consolidation
+    : activeMemoryBrains === 0
       ? 40
       : Math.min(
           100,
@@ -1345,29 +1421,43 @@ async function resolveMemoryPulse(c: C, brains: readonly Brain[], limit: number)
             (totals.mentalModels > 0 ? 15 : 0) -
             Math.min(25, unconsolidatedBrains * 8),
         );
-  const corroboration =
-    activeFactCount === 0
+  const corroboration = rustHealth
+    ? rustHealth.breakdown.corroboration
+    : activeFactCount === 0
       ? 50
       : Math.max(25, Math.round(100 - (uncorroboratedFacts / activeFactCount) * 140));
-  const coverage = Math.max(
-    20,
-    100 -
-      Math.min(24, missingDirectivesBrains * 8) -
-      Math.min(30, openGaps * 2) -
-      Math.min(20, emptyMemoryBrains * 4),
-  );
+  const coverage = rustHealth
+    ? rustHealth.breakdown.coverage
+    : Math.max(
+        20,
+        100 -
+          Math.min(24, missingDirectivesBrains * 8) -
+          Math.min(30, openGaps * 2) -
+          Math.min(20, emptyMemoryBrains * 4),
+      );
 
-  const score = Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(consistency * 0.35 + consolidation * 0.25 + corroboration * 0.2 + coverage * 0.2),
-    ),
-  );
-  const threshold = 75;
-  const status: "healthy" | "degraded" | "critical" =
-    score >= 80 ? "healthy" : score >= 55 ? "degraded" : "critical";
-  const needsRemediation = score < threshold || unresolvedConflicts > 0 || unconsolidatedBrains > 0;
+  const score = rustHealth
+    ? rustHealth.score
+    : Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            consistency * 0.35 + consolidation * 0.25 + corroboration * 0.2 + coverage * 0.2,
+          ),
+        ),
+      );
+  const status: "healthy" | "degraded" | "critical" = rustHealth
+    ? rustHealth.status
+    : score >= 80
+      ? "healthy"
+      : score >= 55
+        ? "degraded"
+        : "critical";
+  const needsRemediation =
+    (rustHealth ? rustHealth.needsRemediation : score < threshold) ||
+    unresolvedConflicts > 0 ||
+    unconsolidatedBrains > 0;
 
   if (totals.memories === 0 && scope[0]) {
     steps.push({

@@ -95,6 +95,20 @@ function computeLayout(
 ): PosNode[] {
   if (!nodes.length) return [];
 
+  // Fast path: adopt server-side Rust WebAssembly Force Cluster coordinates directly (0ms browser physics!)
+  if (
+    mode === "force" &&
+    nodes.every((n) => typeof n.fx === "number" && typeof n.fy === "number")
+  ) {
+    return nodes.map((n) => ({
+      ...n,
+      x: Math.max(44, Math.min(CANVAS_W - 44, n.fx as number)),
+      y: Math.max(36, Math.min(CANVAS_H - 36, n.fy as number)),
+      r: Math.min(19, 7.5 + Math.sqrt(n.degree + 1) * 2.3),
+      color: KIND_META[n.kind]?.color ?? "#2563eb",
+    }));
+  }
+
   const cx = CANVAS_W / 2;
   const cy = CANVAS_H / 2;
 

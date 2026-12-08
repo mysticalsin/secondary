@@ -13,7 +13,7 @@ import type { SchemaType } from "./types.ts";
  * Bump when the seed gains content. A dev tenant that finished an older version runs the (idempotent)
  * seed again on its next request; records that already exist are kept as they are.
  */
-export const WIKI_SEED_VERSION = 3;
+export const WIKI_SEED_VERSION = 4;
 
 /** Page types the seed adds to every workspace (the default types stay). Folders in the Brain tree. */
 export const SEED_TYPES: Record<string, SchemaType> = {

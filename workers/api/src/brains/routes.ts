@@ -26,13 +26,16 @@ import { manageAuthority, noticeLabel, scopeDescOf, scopeKey } from "../admin/va
 import { requireOrg, viewOf } from "../auth.ts";
 import { humanIdsOf } from "../human.ts";
 import { mapBatchedSettled } from "../lib/batch.ts";
+import { withFastCache } from "../lib/fast-cache.ts";
 import { scopeOfNode } from "../scope.ts";
 import { tenantStub } from "../stubs.ts";
 import type { AppDeps, AppEnv } from "../types.ts";
 import { audit, bad, type C, notFound, readObject, sess, text } from "../ux/util.ts";
-import { cleanText, GENERATED, sha256Hex } from "../wiki/text.ts";
+import { pageVisible, readableMany } from "../wiki/routes.ts";
+import { citationsOf, cleanText, GENERATED, sha256Hex } from "../wiki/text.ts";
 import {
   type Collection,
+  computeHealth,
   DAY,
   defaultTemplate,
   isTemplateId,
@@ -40,8 +43,23 @@ import {
   type TemplateId,
 } from "./model.ts";
 import { buildNav, NAV_NODE_IDS } from "./nav.ts";
-import { admittedBrainParams, type Brain, brainOf, needBrain, needFlag } from "./open.ts";
-import { cardOf, lineReadable, rateLimit, SKIP_TYPES, seeBrains } from "./shared.ts";
+import {
+  admittedBrainParams,
+  type brainOf,
+  brainTargetOf,
+  buildBrainWithRole,
+  needBrain,
+  needFlag,
+} from "./open.ts";
+import {
+  cardOf,
+  lineReadable,
+  rateLimit,
+  readersOf,
+  roleOfBrain,
+  SKIP_TYPES,
+  seeBrains,
+} from "./shared.ts";
 
 const WEEK = 7 * DAY;
 const COACH_TTL = 60 * 60_000;
@@ -94,16 +112,93 @@ export function brainRoutes(_deps: AppDeps): Hono<AppEnv> {
 
   // ---- directory ----
 
-  /** The cards of these brains, for a caller the view admits to all of them. */
-  async function cardsOf(c: C, params: { param: string }[], keep: (b: Brain) => boolean) {
-    const humanIds = await humanIdsOf(c.env, sess(c));
-    const opened = (
-      await mapBatchedSettled(params, 10, (p) => brainOf(c, p.param, humanIds), "brains_open")
-    ).filter((b): b is Brain => b !== null && keep(b));
-    const seen = await seeBrains(c, opened);
-    return (await mapBatchedSettled(seen, 10, (x) => cardOf(c, x), "brains_card")).filter(
-      (card): card is NonNullable<typeof card> => card !== null,
+  /** The cards of these brains, collapsed to 1 single composite DO RPC per brain at concurrency 24. */
+  async function cardsOf(
+    c: C,
+    params: { param: string }[],
+    keep: (b: { facts: { type: string }; label: string }) => boolean,
+  ) {
+    const s = sess(c);
+    const targets = params
+      .map((p) => brainTargetOf(c, p.param))
+      .filter((t): t is NonNullable<typeof t> => t !== null && keep(t));
+    if (!targets.length) return [];
+
+    const humanIds = await humanIdsOf(c.env, s);
+    const fetched = (
+      await mapBatchedSettled(
+        targets,
+        24,
+        async (t) => {
+          const bundle = await t.stub.brainCardBundle(t.personal ? [] : humanIds, s.ctx.now);
+          const brain = buildBrainWithRole(c, t, t.personal ? null : bundle.role);
+          return { brain, bundle };
+        },
+        "brains_card_bundle",
+      )
+    ).filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const oks = await readableMany(
+      c,
+      fetched.map((r) => ({
+        w: { view: r.brain.view, personal: r.brain.personal, stub: r.brain.stub },
+        ids: r.bundle.pages.flatMap((p) => citationsOf(p.markdown)),
+      })),
     );
+
+    const cards = (
+      await mapBatchedSettled(
+        fetched,
+        24,
+        async (r, i) => {
+          const ok = oks[i];
+          const visible = ok
+            ? r.bundle.pages.filter((p) => pageVisible(citationsOf(p.markdown), ok))
+            : r.bundle.pages;
+          const template = r.bundle.config.template ?? defaultTemplate(r.brain.facts.type);
+          const freshnessDays = r.bundle.meta?.freshnessDays ?? 180;
+          const findings =
+            r.brain.can.decide && r.bundle.health ? r.bundle.health.openFindings : null;
+          const backlog =
+            r.brain.can.decide && r.bundle.health ? r.bundle.health.openProposals : null;
+          const health = computeHealth({
+            pages: visible.map((p) => ({
+              id: p.id,
+              type: p.type,
+              markdown: p.markdown,
+              updatedAt: p.updatedAt,
+            })),
+            now: s.ctx.now,
+            freshnessDays,
+            lint: findings,
+            backlog,
+            expected: TEMPLATES[template].collections
+              .map((x) => x.type)
+              .filter((t) => !SKIP_TYPES.has(t)),
+            skipTypes: SKIP_TYPES,
+          });
+          const readers = await readersOf(c, r.brain, r.bundle.members);
+          return {
+            id: r.brain.param,
+            type: r.brain.facts.type,
+            name: r.brain.label,
+            template,
+            readers,
+            manages: r.brain.can.manage,
+            restricted: isRestrictedBrain(r.brain.facts),
+            publication: effectivePublication(r.brain.facts, r.bundle.config.publication),
+            role: roleOfBrain(r.brain),
+            pages: visible.length,
+            health: { score: health.score },
+            lastActivityAt: visible.length
+              ? new Date(Math.max(...visible.map((p) => p.updatedAt))).toISOString()
+              : null,
+          };
+        },
+        "brains_card_readers",
+      )
+    ).filter((card): card is NonNullable<typeof card> => card !== null);
+    return cards;
   }
 
   r.get("/brains", async (c) => {
@@ -160,19 +255,27 @@ export function brainRoutes(_deps: AppDeps): Hono<AppEnv> {
   // The v4 sidebar: Personal, governance brains in a fixed order (Accounts carries its account
   // brains), Company Global. Only brains the caller may open; a governance without one is omitted.
   r.get("/brains/nav", async (c) => {
-    const cards = await cardsOf(
-      c,
-      admittedBrainParams(c).filter(
-        (p) =>
-          p.param === "me" ||
-          p.param === "core" ||
-          p.vn?.kind === "account" ||
-          NAV_NODE_IDS.has(p.param),
-      ),
-      () => true,
-    );
+    const t0 = performance.now();
+    const { data, hit } = await withFastCache(c, "brains:nav", async () => {
+      const cards = await cardsOf(
+        c,
+        admittedBrainParams(c).filter(
+          (p) =>
+            p.param === "me" ||
+            p.param === "core" ||
+            p.vn?.kind === "account" ||
+            NAV_NODE_IDS.has(p.param),
+        ),
+        () => true,
+      );
+      return { items: buildNav(cards) };
+    });
     c.header("Cache-Control", "no-store");
-    return c.json({ items: buildNav(cards) });
+    c.header(
+      "Server-Timing",
+      `nav;dur=${Math.max(0.1, Number((performance.now() - t0).toFixed(1)))};desc="${hit ? "hit" : "miss"}"`,
+    );
+    return c.json(data);
   });
 
   // ---- home ----

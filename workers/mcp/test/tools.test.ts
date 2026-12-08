@@ -45,6 +45,9 @@ const CONTRACT_TOOLS = [
   "memory_consolidate",
   "excom_brief",
   "excom_stress_test",
+  "beacon_sessions",
+  "beacon_distill_candidate",
+  "beacon_promote_skill",
 ];
 
 beforeEach(async () => {
@@ -93,10 +96,18 @@ describe("tool list", () => {
       "memory_reflect",
       "excom_brief",
       "excom_stress_test",
+      "beacon_sessions",
+      "beacon_promote_skill",
     ]) {
       expect(by[n]?.readOnlyHint, n).toBe(true);
     }
-    for (const n of ["personal_note_create", "contribute", "memory_retain", "memory_consolidate"]) {
+    for (const n of [
+      "personal_note_create",
+      "contribute",
+      "memory_retain",
+      "memory_consolidate",
+      "beacon_distill_candidate",
+    ]) {
       expect(by[n]).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     }
   });
@@ -496,5 +507,39 @@ describe("Hybrid Hindsight Memory OAuth MCP tools", () => {
     const stressJson = JSON.parse(textOf(stress));
     expect(stressJson.verdict).toBe("needs_alignment");
     expect(stressJson.conflicts).toHaveLength(1);
+  });
+
+  it("routes Agent Beacon read/promote under secondary.read and gates distill under secondary.contribute", async () => {
+    const readOnly = await getToken({ scope: "secondary.read" });
+    const readTok = readOnly.token as string;
+    const ses = await callTool(readTok, "beacon_sessions", {});
+    expect(ses.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(ses)).sessions).toHaveLength(1);
+
+    const skill = await callTool(readTok, "beacon_promote_skill", {
+      brain: "c_bid",
+      memoryId: "mem_1",
+    });
+    expect(skill.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(skill)).path).toBe(".agents/skills/eu-residency-check/SKILL.md");
+
+    const denied = await callTool(readTok, "beacon_distill_candidate", {
+      brain: "c_bid",
+      kind: "debugging_pattern",
+      title: "Fix wasm32 target",
+      body: "Install rustup target wasm32-unknown-unknown before building.",
+    });
+    expect(denied.res.status).toBe(403);
+    expect(denied.res.headers.get("www-authenticate") ?? "").toContain("secondary.contribute");
+
+    const contrib = await getToken({ scope: "secondary.read secondary.contribute" });
+    const cand = await callTool(contrib.token as string, "beacon_distill_candidate", {
+      brain: "c_bid",
+      kind: "debugging_pattern",
+      title: "Fix wasm32 target",
+      body: "Install rustup target wasm32-unknown-unknown before building.",
+    });
+    expect(cand.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(cand)).candidate.status).toBe("pending");
   });
 });

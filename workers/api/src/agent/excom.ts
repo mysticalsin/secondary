@@ -21,7 +21,9 @@ import { excludePersonalSegments, maskContacts } from "../ai/segments.ts";
 import { requireOrg } from "../auth.ts";
 import { admittedBrainParams, type Brain, brainOf, needBrain } from "../brains/open.ts";
 import { mapBatchedSettled } from "../lib/batch.ts";
+import { withFastCache } from "../lib/fast-cache.ts";
 import { checkIdempotency, storeIdempotency } from "../lib/idempotency.ts";
+import { rustEngineInfo, rustScoreExposure } from "../lib/rust.ts";
 import {
   buildSparseVector,
   cosineSimilarity,
@@ -37,8 +39,7 @@ import { audit, type C, notFound, readObject, sess, text } from "../ux/util.ts";
 import { readableMany } from "../wiki/routes.ts";
 import { kindOfSubject, titleOfSubject } from "../wiki/text.ts";
 import type { Fact } from "../wiki/types.ts";
-import { buildProfileSnapshot, type ProfileSnapshot } from "./profile.ts";
-import { admittedBrains } from "./turn.ts";
+import { buildProfileSnapshotFast, type ProfileSnapshot } from "./profile.ts";
 
 export type ExcomFocus = "all" | "risks" | "conflicts" | "decisions";
 
@@ -297,9 +298,18 @@ export async function resolveExcomBriefFromSnap(
   const memPerBrain = (
     await mapBatchedSettled(
       memTargets,
-      10,
+      24,
       async (x) => {
         const b = x.brain;
+        const preloaded = snap.memByBrain.get(b.param);
+        if (preloaded) {
+          return {
+            brain: b,
+            stats: preloaded.stats,
+            conflicts: preloaded.conflicts,
+            timeline: preloaded.timeline,
+          };
+        }
         const bundle = await b.stub.brainExcomMemBundle();
         const stats = bundle.stats;
         const rawConflicts = bundle.conflicts;
@@ -457,6 +467,14 @@ export async function resolveExcomBriefFromSnap(
       if (isNda || isAiRestricted) aiRestrictedBrains++;
     }
 
+    const rustExp = rustScoreExposure({
+      health: x.health.score,
+      conflicts: conflictCount,
+      risks: riskStat.total,
+      highRisks: riskStat.high,
+      gaps,
+      pending,
+    });
     const lowHealthPenalty = Math.max(0, 75 - x.health.score) * 0.7;
     const rawScore =
       lowHealthPenalty +
@@ -465,10 +483,13 @@ export async function resolveExcomBriefFromSnap(
       Math.max(0, riskStat.total - riskStat.high) * 7 +
       Math.min(gaps, 5) * 4 +
       Math.min(pending, 6) * 3;
-    const exposureScore = Math.max(0, Math.min(100, Math.round(rawScore)));
+    const exposureScore = rustExp
+      ? rustExp.score
+      : Math.max(0, Math.min(100, Math.round(rawScore)));
 
-    const severity: ExcomExposureItem["severity"] =
-      exposureScore >= 60
+    const severity: ExcomExposureItem["severity"] = rustExp
+      ? rustExp.severity
+      : exposureScore >= 60
         ? "critical"
         : exposureScore >= 35
           ? "elevated"
@@ -631,8 +652,16 @@ export async function resolveExcomBrief(
   focus: ExcomFocus = "all",
   limit = 8,
 ): Promise<ExcomBriefData> {
-  const brains = await admittedBrains(c);
-  const snap = await buildProfileSnapshot(c, brains);
+  const orderedIds = admittedBrainParams(c)
+    .map((p) => p.param)
+    .sort(
+      (a, b) =>
+        Number(b === "core") - Number(a === "core") || Number(a === "me") - Number(b === "me"),
+    )
+    .slice(0, 32);
+  const snap = await buildProfileSnapshotFast(c, "en", {
+    includeMemIds: new Set(orderedIds),
+  });
   return resolveExcomBriefFromSnap(c, snap, focus, limit);
 }
 
@@ -645,10 +674,16 @@ export function excomRoutes(): Hono<AppEnv> {
     const t0 = performance.now();
     const focus = normalizeFocus(c.req.query("focus"));
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "8", 10) || 8, 1), 12);
-    const data = await resolveExcomBrief(c, focus, limit);
+    const { data, hit } = await withFastCache(c, `excom-brief:${focus}:${limit}`, () =>
+      resolveExcomBrief(c, focus, limit),
+    );
     const ms = Math.max(0.1, Number((performance.now() - t0).toFixed(1)));
+    const rust = rustEngineInfo();
     c.header("Cache-Control", "no-store");
-    c.header("Server-Timing", `excom_brief;dur=${ms}`);
+    c.header(
+      "Server-Timing",
+      `excom_brief;dur=${ms};desc="${hit ? "hit" : "miss"}", rust_wasm;desc="v${rust.version}"`,
+    );
     return c.json(data);
   });
 

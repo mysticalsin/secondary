@@ -5,6 +5,23 @@
 // only addresses workspaces the caller's admitted view reaches. It does enforce the invariants
 // that belong to the data: exact revision, one approval per person, no self-approval.
 
+import {
+  BEACON_TABLES,
+  type BeaconCandidateStatus,
+  type BeaconIngestInput,
+  beaconBrainSummary,
+  beaconCreateCandidate,
+  beaconGetCandidate,
+  beaconGetSession,
+  beaconIngestEvents,
+  beaconListCandidates,
+  beaconListFindings,
+  beaconListSessions,
+  beaconMarkCandidateReviewed,
+  beaconPseudonymise,
+  beaconWipe,
+  initBeaconTables,
+} from "./beacon/store.ts";
 import { MEMORY_SNAPSHOT_TABLES, MEMORY_TABLES, MemoryBase } from "./memory/store.ts";
 import { exportTables, replaceTables, type Snapshot } from "./ops-snapshot.ts";
 import { personalKindOf } from "./personal-kind.ts";
@@ -135,6 +152,7 @@ const SNAPSHOT_TABLES = [
   "outbox",
   ...WIKI_TABLES,
   ...MEMORY_SNAPSHOT_TABLES,
+  ...BEACON_TABLES,
 ] as const;
 
 const requiredFor = (releaseTarget: string, plane: string): number =>
@@ -182,6 +200,7 @@ export class Workspace extends MemoryBase {
           id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL,
           created_at INTEGER NOT NULL, dispatched INTEGER NOT NULL DEFAULT 0);
       `);
+      initBeaconTables(this.sql);
     });
   }
 
@@ -205,6 +224,7 @@ export class Workspace extends MemoryBase {
       if (reset) {
         this.wikiReset();
         for (const t of MEMORY_TABLES) this.sql.exec(`DELETE FROM ${t}`);
+        beaconWipe(this.sql);
       }
       for (const r of rows) {
         this.sql.exec(
@@ -961,6 +981,7 @@ export class Workspace extends MemoryBase {
       this.sql.exec("UPDATE edits SET actor_id = ? WHERE actor_id = ?", to, from);
       this.wikiPseudonymise(from, to, aliases);
       this.memPseudonymise(from, to, aliases);
+      beaconPseudonymise(this.sql, from, to);
       for (const r of this.sql
         .exec("SELECT id, user_validated FROM items WHERE user_validated IS NOT NULL")
         .toArray()) {
@@ -1094,9 +1115,90 @@ export class Workspace extends MemoryBase {
     };
   }
 
+  /** Replaces 3 sequential DO RPCs (`brainRoleOf` + `brainSeeBundle` + `brainMembers`) for `/v1/brains/nav` & `/v1/brains`. */
+  brainCardBundle(humanIds: string[], now: number) {
+    return {
+      role: humanIds.length ? this.brainRoleOf(humanIds) : null,
+      pages: this.wikiPages(),
+      config: this.brainConfig(),
+      meta: this.wikiMeta(),
+      health: this.wikiHealth(now),
+      members: this.brainMembers(),
+    };
+  }
+
+  /**
+   * Mega-composite single DO RPC collapsing 4 sequential waves (`brainRoleOf` + `brainSeeBundle`
+   * + `brainProfileBundle` + optional `brainExcomMemBundle`/`brainMemoryHealthBundle`) into 1 RPC.
+   */
+  brainMasterBundle(humanIds: string[], now: number, includeMem: boolean, includePending: boolean) {
+    return {
+      role: humanIds.length ? this.brainRoleOf(humanIds) : null,
+      pages: this.wikiPages(),
+      config: this.brainConfig(),
+      meta: this.wikiMeta(),
+      health: this.wikiHealth(now),
+      facts: this.wikiFacts({ validOnly: true, limit: 300 }),
+      pending: includePending ? this.pending(100) : [],
+      gaps: this.gapList("open", 30),
+      mem: includeMem
+        ? {
+            stats: this.memStats(),
+            units: this.memList({ limit: 24 }),
+            conflicts: this.memConflicts(16),
+            timeline: this.memTimeline(60),
+          }
+        : null,
+    };
+  }
+
+  // ---- Agent Beacon Telemetry, Threat Detections & Distilled Memory Candidates ----
+
+  beaconIngest(input: BeaconIngestInput) {
+    return beaconIngestEvents(this.sql, this.ctx.storage, input);
+  }
+
+  beaconSessions(limit = 30) {
+    return beaconListSessions(this.sql, limit);
+  }
+
+  beaconSession(sessionId: string) {
+    return beaconGetSession(this.sql, sessionId);
+  }
+
+  beaconFindings(limit = 50) {
+    return beaconListFindings(this.sql, limit);
+  }
+
+  beaconCandidates(status?: BeaconCandidateStatus | "all", limit = 40) {
+    return beaconListCandidates(this.sql, status, limit);
+  }
+
+  beaconCandidate(id: string) {
+    return beaconGetCandidate(this.sql, id);
+  }
+
+  beaconCreateCandidate(input: Parameters<typeof beaconCreateCandidate>[1]) {
+    return beaconCreateCandidate(this.sql, input);
+  }
+
+  beaconReviewCandidate(
+    id: string,
+    decision: "approved" | "rejected",
+    reviewerId: string,
+    memoryUnitId: string | null,
+    now: number,
+  ) {
+    return beaconMarkCandidateReviewed(this.sql, id, decision, reviewerId, memoryUnitId, now);
+  }
+
+  brainBeaconBundle(limit = 15) {
+    return beaconBrainSummary(this.sql, limit);
+  }
+
   /**
    * Dev-only single-RPC idempotent seed for Living Memory, Directives, Mental Models,
-   * Open Knowledge Gaps, Pending Review Proposal, and Revision #2 Markdown diffs.
+   * Open Knowledge Gaps, Pending Review Proposal, Revision #2 Markdown diffs, and Agent Beacon traces.
    * Replaces ~15-25 sequential DO RPCs per brain with 1 single RPC.
    */
   async wikiSeedEnterprise(
@@ -1274,6 +1376,59 @@ export class Workspace extends MemoryBase {
         nextMd = `${nextMd.trimEnd()}\n${rev.appendLines.join("\n")}\n`;
         const out = this.wikiSeedRevision(target.id, nextMd, rev.actor, now - rev.daysAgo * DAY_MS);
         if (out.updated) revisionsCreated++;
+      }
+    }
+
+    // Idempotent Agent Beacon seed (cross-harness sessions, threat findings, review candidates)
+    if (spec.beaconSessions?.length) {
+      const existingBeacon = beaconListSessions(this.sql, 50);
+      const existingIds = new Set(existingBeacon.map((s) => s.sessionId));
+      for (const bses of spec.beaconSessions) {
+        if (existingIds.has(bses.sessionId)) continue;
+        const baseMs = now - bses.hoursAgo * 3_600_000;
+        const events = bses.events.map((ev, idx) => ({
+          ...ev,
+          sessionId: bses.sessionId,
+          harness: bses.harness,
+          repository: bses.repository ?? null,
+          branch: bses.branch ?? null,
+          sequence: idx + 1,
+          timestamp: new Date(baseMs + idx * 45_000).toISOString(),
+        }));
+        beaconIngestEvents(this.sql, this.ctx.storage, {
+          sessionId: bses.sessionId,
+          harness: bses.harness,
+          title: bses.title,
+          repository: bses.repository ?? null,
+          branch: bses.branch ?? null,
+          authorId: bses.authorId ?? "u_consultant",
+          events,
+          now: baseMs + events.length * 45_000,
+          seeded: true,
+        });
+      }
+    }
+
+    if (spec.beaconCandidates?.length) {
+      const existingCands = beaconListCandidates(this.sql, "all", 50);
+      const existingCandIds = new Set(existingCands.map((c) => c.id));
+      for (const cand of spec.beaconCandidates) {
+        if (existingCandIds.has(cand.id)) continue;
+        beaconCreateCandidate(this.sql, {
+          id: cand.id,
+          sessionId: cand.sessionId ?? null,
+          harness: cand.harness,
+          kind: cand.kind,
+          title: cand.title,
+          applicability: cand.applicability,
+          body: cand.body,
+          tags: cand.tags,
+          evidenceEventIds: cand.evidenceEventIds,
+          confidence: cand.confidence,
+          authorId: cand.authorId ?? "u_consultant",
+          now: now - cand.hoursAgo * 3_600_000,
+          seeded: true,
+        });
       }
     }
 

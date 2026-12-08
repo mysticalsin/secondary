@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { contractGate } from "../ai/brief.ts";
 import { excludePersonalSegments, maskContacts } from "../ai/segments.ts";
 import { viewOf } from "../auth.ts";
+import { scanMcpToolsForPoisoning } from "../beacon/threat-rules.ts";
 import { admittedBrainParams, brainOf, needBrain } from "../brains/open.ts";
 import { humanIdsOf } from "../human.ts";
 import { switchedOff } from "../ops-admin.ts";
@@ -141,10 +142,11 @@ const hex6 = (): string =>
 
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
 
-/** Default per-tool policy: destructive tools are denied by default; read-only tools allow ingest. */
+/** Default per-tool policy: destructive or Beacon-poisoned tools are denied by default; read-only tools allow ingest. */
 export function defaultToolPolicy(t: McpToolDef): McpToolPolicy {
   if (t.annotations?.destructiveHint === true) return "deny";
   if (isDestructiveToolName(t.name)) return "deny";
+  if (t.description && scanMcpToolsForPoisoning([t])[0]?.poisoned) return "deny";
   if (t.annotations?.readOnlyHint === true) return "allow_ingest";
   return "allow_read";
 }
@@ -332,6 +334,14 @@ export function presentConnection(
   conn: McpConnectionRecord,
   canManage: boolean,
 ): McpConnectionView {
+  const poisonWarnings = scanMcpToolsForPoisoning(conn.discoveredTools)
+    .filter((chk) => chk.poisoned && chk.ruleId && chk.severity && chk.reason)
+    .map((chk) => ({
+      toolName: chk.toolName,
+      ruleId: chk.ruleId as string,
+      severity: chk.severity as string,
+      reason: chk.reason as string,
+    }));
   return {
     id: conn.id,
     name: conn.name,
@@ -351,6 +361,7 @@ export function presentConnection(
     serverInfo: conn.serverInfo,
     discoveredTools: conn.discoveredTools,
     discoveredResources: conn.discoveredResources,
+    poisonWarnings,
     lastSyncAt: iso(conn.lastSyncAt),
     lastStatus: conn.lastStatus,
     lastLatencyMs: conn.lastLatencyMs,

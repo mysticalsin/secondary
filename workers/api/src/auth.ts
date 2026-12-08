@@ -178,6 +178,21 @@ const INTERNAL_ROUTES: readonly { method: string; path: RegExp; scope: string }[
     path: /^\/v1\/brains\/[^/]+\/memory\/consolidate$/,
     scope: "secondary.contribute",
   },
+  // Agent Beacon telemetry read, skill export & draft candidate submission (approval is interactive-only)
+  { method: "GET", path: /^\/v1\/beacon\/overview$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/sessions$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/sessions\/[^/]+$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/beacon\/skills\/[^/]+$/, scope: READ },
+  {
+    method: "POST",
+    path: /^\/v1\/brains\/[^/]+\/beacon\/candidates$/,
+    scope: "secondary.contribute",
+  },
+  {
+    method: "POST",
+    path: /^\/v1\/brains\/[^/]+\/beacon\/sessions\/[^/]+\/distill$/,
+    scope: "secondary.contribute",
+  },
 ];
 
 /** MCP gets this short list and nothing else: never /v1/actions or /v1/admin/*. */

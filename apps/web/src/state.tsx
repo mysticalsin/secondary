@@ -45,9 +45,36 @@ interface AppState {
 
 const Ctx = createContext<AppState | null>(null);
 
+const ME_SESSION_KEY = "sec_me_v1";
+
+function readWarmMe(): Me | null {
+  if (typeof sessionStorage === "undefined" || import.meta.env.MODE === "test") return null;
+  try {
+    const raw = sessionStorage.getItem(ME_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: number; data?: Me };
+    if (!parsed?.data || typeof parsed.at !== "number") return null;
+    if (Date.now() - parsed.at > 5 * 60_000) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeWarmMe(m: Me | null): void {
+  if (typeof sessionStorage === "undefined" || import.meta.env.MODE === "test") return;
+  try {
+    if (m) sessionStorage.setItem(ME_SESSION_KEY, JSON.stringify({ at: Date.now(), data: m }));
+    else sessionStorage.removeItem(ME_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [me, setMe] = useState<Me | null>(null);
-  const [meLoading, setMeLoading] = useState(true);
+  const initialMe = useRef<Me | null>(readWarmMe());
+  const [me, setMe] = useState<Me | null>(initialMe.current);
+  const [meLoading, setMeLoading] = useState(initialMe.current === null);
   const [meError, setMeError] = useState<string | null>(null);
   const [meStatus, setMeStatus] = useState<number | null>(null);
   const [meSignedInAs, setMeSignedInAs] = useState<string | null>(null);
@@ -61,10 +88,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let live = true;
-    setMeLoading(true);
+    if (!me) setMeLoading(true);
     api.me().then(
       (m) => {
         if (!live) return;
+        writeWarmMe(m);
         setMe(m);
         setMeLoading(false);
         setMeError(null);
@@ -84,6 +112,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
       (e: unknown) => {
         if (!live) return;
+        writeWarmMe(null);
+        swrClear();
         setMe(null);
         setMeLoading(false);
         if (e instanceof ApiError) {
@@ -127,6 +157,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshSession = useCallback(() => {
+    writeWarmMe(null);
     swrClear();
     setMeError(null);
     setEpoch((e) => e + 1);

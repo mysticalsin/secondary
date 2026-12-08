@@ -4,24 +4,39 @@
 // Drives the Adaptive GenUI vision so Business users see Business surfaces, Delivery users see
 // Delivery surfaces, Executives see cross-org strategy, and Governance users see Review & Quality.
 
-import { canDoInView } from "@secondary/policy";
+import { canDoInView, effectivePublication } from "@secondary/policy";
 import type {
   ActiveLensId,
   UserKnowledgeProfile,
 } from "../../../../packages/contracts/src/agent-ui/index.ts";
 import { viewOf } from "../auth.ts";
-import type { Brain } from "../brains/open.ts";
-import { type Seen, seeBrains } from "../brains/shared.ts";
+import { computeHealth, defaultTemplate, type HealthPage, TEMPLATES } from "../brains/model.ts";
+import {
+  admittedBrainParams,
+  type Brain,
+  type BrainTarget,
+  brainTargetOf,
+  buildBrainWithRole,
+} from "../brains/open.ts";
+import { type Seen, SKIP_TYPES } from "../brains/shared.ts";
 import type { GapRow } from "../brains/store.ts";
+import { humanIdsOf } from "../human.ts";
 import { mapBatchedSettled } from "../lib/batch.ts";
 import { authorizedMcpConnections } from "../mcp-hub/routes.ts";
 import type { McpConnectionRecord } from "../mcp-hub/types.ts";
+import { filterReadableUnits } from "../memory/routes.ts";
+import type { MemoryConflictPair, MemoryUnitRow } from "../memory/store.ts";
 import { type C, sess } from "../ux/util.ts";
-import { proposalSources } from "../wiki/review.ts";
-import { canGlobal, filterMarkdown, readableMany } from "../wiki/routes.ts";
+import { mayDecide, proposalSources } from "../wiki/review.ts";
+import {
+  canGlobal,
+  filterMarkdown,
+  pageVisible,
+  type Readable,
+  readableMany,
+} from "../wiki/routes.ts";
 import { citationsOf, kindOfSubject, sectionsOf } from "../wiki/text.ts";
 import type { Fact } from "../wiki/types.ts";
-import type { ItemRecord } from "../workspace.ts";
 
 const BIZ_TYPES = new Set(["opportunity", "bid", "offer", "success_story"]);
 const DEL_TYPES = new Set(["project", "risk_register", "commitments"]);
@@ -77,6 +92,24 @@ export interface SafePendingItem {
   readable: boolean;
 }
 
+export interface PreloadedBrainMemory {
+  stats: {
+    counts: {
+      world: number;
+      experience: number;
+      observation: number;
+      mental_model: number;
+      directive: number;
+    };
+    entities: number;
+    links: number;
+    superseded: number;
+  };
+  units: MemoryUnitRow[];
+  conflicts: MemoryConflictPair[];
+  timeline: MemoryUnitRow[];
+}
+
 export interface ProfileSnapshot {
   profile: UserKnowledgeProfile;
   seen: Seen[];
@@ -87,6 +120,7 @@ export interface ProfileSnapshot {
   gapsByBrain: Map<string, number>;
   gapsListByBrain: Map<string, GapRow[]>;
   topicsByBrain: Map<string, TopicStat[]>;
+  memByBrain: Map<string, PreloadedBrainMemory>;
 }
 
 /** Extract dominant non-sensitive knowledge topics strictly from source-ACL-filtered page markdown. */
@@ -131,105 +165,257 @@ export function extractTopicsFromSeen(seen: readonly Seen[], limit = 24): TopicS
     .slice(0, limit);
 }
 
-/** Build the viewer's full knowledge snapshot & inferred adaptive profile in parallel. */
+/**
+ * Ultra-fast single-wave snapshot builder: collapses 4 sequential DO RPC waves
+ * (`brainRoleOf` + `brainSeeBundle` + `brainProfileBundle` + optional `mem`) into
+ * ONE single parallel wave of `brainMasterBundle` at concurrency 24.
+ */
+export async function buildProfileSnapshotFast(
+  c: C,
+  lang: "en" | "fr" = "en",
+  opts: { targets?: readonly BrainTarget[]; includeMemIds?: ReadonlySet<string> } = {},
+): Promise<ProfileSnapshot> {
+  const s = sess(c);
+  const view = viewOf(s);
+  const targets =
+    opts.targets ??
+    admittedBrainParams(c)
+      .map((p) => brainTargetOf(c, p.param))
+      .filter((t): t is BrainTarget => t !== null);
+
+  const [humanIds, mcpConnections] = await Promise.all([
+    humanIdsOf(c.env, s),
+    authorizedMcpConnections(c),
+  ]);
+
+  const rawBundles = (
+    await mapBatchedSettled(
+      targets,
+      24,
+      async (t) => {
+        const wantMem = opts.includeMemIds ? opts.includeMemIds.has(t.param) : false;
+        // Optimistically check policy decide ability before RPC; filtered again after stored role check
+        const mayDecidePolicy = t.personal || mayDecide(t.view, s.principal, t.nodeId).allowed;
+        const bundle = await t.stub.brainMasterBundle(
+          t.personal ? [] : humanIds,
+          s.ctx.now,
+          wantMem,
+          mayDecidePolicy,
+        );
+        const brain = buildBrainWithRole(c, t, t.personal ? null : bundle.role);
+        return { brain, bundle };
+      },
+      "master_bundle",
+    )
+  ).filter((x): x is NonNullable<typeof x> => x !== null);
+
+  return assembleProfileSnapshot(c, s, view, rawBundles, mcpConnections, lang);
+}
+
+/** Build the viewer's full knowledge snapshot & inferred adaptive profile in 1 parallel DO RPC wave. */
 export async function buildProfileSnapshot(
   c: C,
   brains: readonly Brain[],
   lang: "en" | "fr" = "en",
+  opts: { includeMemIds?: ReadonlySet<string> } = {},
 ): Promise<ProfileSnapshot> {
   const s = sess(c);
   const view = viewOf(s);
 
-  const [seen, mcpConnections] = await Promise.all([
-    seeBrains(c, [...brains]),
+  const [rawBundles, mcpConnections] = await Promise.all([
+    mapBatchedSettled(
+      brains,
+      24,
+      async (b) => {
+        const wantMem = opts.includeMemIds ? opts.includeMemIds.has(b.param) : false;
+        const bundle = await b.stub.brainMasterBundle([], s.ctx.now, wantMem, b.can.decide);
+        return { brain: b, bundle };
+      },
+      "master_bundle_known",
+    ),
     authorizedMcpConnections(c),
   ]);
 
-  // Single composite DO RPC per brain (facts + pending + open gaps), bounded to 10 in flight.
-  const perBrain = (
-    await mapBatchedSettled(
-      seen,
-      10,
-      async (x) => {
-        const bundle = await x.brain.stub.brainProfileBundle(x.brain.can.decide);
-        const rawFacts: Fact[] = bundle.facts;
-        const rawPending: ItemRecord[] = bundle.pending;
-        const gaps: GapRow[] = bundle.gaps;
+  return assembleProfileSnapshot(
+    c,
+    s,
+    view,
+    rawBundles.filter((x): x is NonNullable<typeof x> => x !== null),
+    mcpConnections,
+    lang,
+  );
+}
 
-        // Separation of Duties parity with /v1/review: a person cannot decide their own shared proposal.
-        const eligiblePending = rawPending.filter(
-          (item) => x.brain.personal || item.authorId !== s.principal.id,
-        );
-
-        const parsedPending = eligiblePending.map((item) => {
-          let rationale = "";
-          let propTitle = "";
-          const srcSet = new Set<string>(proposalSources(item));
-          try {
-            const parsed = JSON.parse(item.body ?? "{}") as {
-              title?: unknown;
-              rationale?: unknown;
-              pages?: { markdown?: string }[];
-            };
-            propTitle = typeof parsed.title === "string" ? parsed.title : "";
-            rationale = typeof parsed.rationale === "string" ? parsed.rationale.slice(0, 140) : "";
-            if (Array.isArray(parsed.pages)) {
-              for (const pg of parsed.pages) {
-                if (typeof pg?.markdown === "string") {
-                  for (const cid of citationsOf(pg.markdown)) srcSet.add(cid);
-                }
-              }
+async function assembleProfileSnapshot(
+  c: C,
+  s: ReturnType<typeof sess>,
+  view: ReturnType<typeof viewOf>,
+  rawBundles: {
+    brain: Brain;
+    bundle: Awaited<ReturnType<Brain["stub"]["brainMasterBundle"]>>;
+  }[],
+  mcpConnections: McpConnectionRecord[],
+  lang: "en" | "fr",
+): Promise<ProfileSnapshot> {
+  // Parse eligible pending proposals and gather every source citation across pages + facts + pending
+  // so ONE single batched `readableMany` checks all source ACLs across all brains at once!
+  const prepared = rawBundles.map(({ brain, bundle }) => {
+    const eligiblePending = brain.can.decide
+      ? bundle.pending.filter((item) => brain.personal || item.authorId !== s.principal.id)
+      : [];
+    const parsedPending = eligiblePending.map((item) => {
+      let rationale = "";
+      let propTitle = "";
+      const srcSet = new Set<string>(proposalSources(item));
+      try {
+        const parsed = JSON.parse(item.body ?? "{}") as {
+          title?: unknown;
+          rationale?: unknown;
+          pages?: { markdown?: string }[];
+        };
+        propTitle = typeof parsed.title === "string" ? parsed.title : "";
+        rationale = typeof parsed.rationale === "string" ? parsed.rationale.slice(0, 140) : "";
+        if (Array.isArray(parsed.pages)) {
+          for (const pg of parsed.pages) {
+            if (typeof pg?.markdown === "string") {
+              for (const cid of citationsOf(pg.markdown)) srcSet.add(cid);
             }
-          } catch {
-            // non-JSON body
           }
-          return { item, propTitle, rationale, srcs: [...srcSet] };
-        });
-
-        // Single batched source-readability check for both facts and pending proposals.
-        const allSrcs = [
-          ...rawFacts.flatMap((f: Fact) => f.sourceIds),
-          ...parsedPending.flatMap((p) => p.srcs),
-        ];
-        let readable: Map<string, unknown> | undefined;
-        if (allSrcs.length) {
-          const [rMap] = await readableMany(c, [
-            {
-              w: { view: x.brain.view, personal: x.brain.personal, stub: x.brain.stub },
-              ids: allSrcs,
-            },
-          ]);
-          readable = rMap;
         }
+      } catch {
+        // non-JSON body
+      }
+      return { item, propTitle, rationale, srcs: [...srcSet] };
+    });
 
-        const visibleFacts: Fact[] = rawFacts.filter(
-          (f: Fact) => !f.sourceIds.length || f.sourceIds.every((id: string) => readable?.has(id)),
-        );
-        const pendingItems: SafePendingItem[] = parsedPending.map(
-          ({ item, propTitle, rationale, srcs }) => {
-            const ok = srcs.every((id) => readable?.has(id));
-            return {
-              id: item.id,
-              kind: item.kind.startsWith("wiki_") ? "wiki_proposal" : item.kind,
-              title: ok ? propTitle || item.label : "Restricted proposal",
-              summary: ok ? rationale : "",
-              createdAt: item.createdAt,
-              readable: ok,
-            };
-          },
-        );
-        return { brain: x.brain, visibleFacts, pendingItems, gaps };
-      },
-      "profile_bundle",
-    )
-  ).filter((x): x is NonNullable<typeof x> => x !== null);
+    const pageCites = bundle.pages.flatMap((p) => citationsOf(p.markdown));
+    const factCites = bundle.facts.flatMap((f) => f.sourceIds);
+    const pendingCites = parsedPending.flatMap((p) => p.srcs);
+    return {
+      brain,
+      bundle,
+      parsedPending,
+      allIds: [...pageCites, ...factCites, ...pendingCites],
+    };
+  });
 
+  const oks = await readableMany(
+    c,
+    prepared.map((r) => ({
+      w: { view: r.brain.view, personal: r.brain.personal, stub: r.brain.stub },
+      ids: r.allIds,
+    })),
+  );
+
+  const seen: Seen[] = [];
   const factsByBrain = new Map<string, Fact[]>();
   const pendingByBrain = new Map<string, number>();
   const pendingItemsByBrain = new Map<string, SafePendingItem[]>();
   const gapsByBrain = new Map<string, number>();
   const gapsListByBrain = new Map<string, GapRow[]>();
   const topicsByBrain = new Map<string, TopicStat[]>();
+  const memByBrain = new Map<string, PreloadedBrainMemory>();
+
+  // Source-ACL filter any preloaded memory bundles concurrently
+  const memEntries = prepared.filter((r) => r.bundle.mem !== null);
+  await mapBatchedSettled(
+    memEntries,
+    24,
+    async (r) => {
+      const m = r.bundle.mem;
+      if (!m) return;
+      const conflictUnits = m.conflicts.flatMap((pair) => [pair.newer, pair.older]);
+      const [safeUnits, safeTimeline, safeConflictUnits] = await Promise.all([
+        filterReadableUnits(c, r.brain, m.units),
+        filterReadableUnits(c, r.brain, m.timeline),
+        conflictUnits.length ? filterReadableUnits(c, r.brain, conflictUnits) : Promise.resolve([]),
+      ]);
+      const okConflictIds = new Set(safeConflictUnits.map((u) => u.id));
+      const safeConflicts = m.conflicts.filter(
+        (pair) => okConflictIds.has(pair.newer.id) && okConflictIds.has(pair.older.id),
+      );
+      memByBrain.set(r.brain.param, {
+        stats: m.stats,
+        units: safeUnits,
+        conflicts: safeConflicts,
+        timeline: safeTimeline,
+      });
+    },
+    "profile_mem_acl",
+  );
+
+  for (let i = 0; i < prepared.length; i++) {
+    const r = prepared[i] as (typeof prepared)[number];
+    const ok = (oks[i] ?? new Map()) as Readable;
+    const { brain, bundle, parsedPending } = r;
+
+    const visible = bundle.pages.filter((p) => pageVisible(citationsOf(p.markdown), ok));
+    const template = bundle.config.template ?? defaultTemplate(brain.facts.type);
+    const freshnessDays = bundle.meta?.freshnessDays ?? 180;
+    const findings = brain.can.decide && bundle.health ? bundle.health.openFindings : null;
+    const backlog = brain.can.decide && bundle.health ? bundle.health.openProposals : null;
+    const pagesForHealth: HealthPage[] = visible.map((p) => ({
+      id: p.id,
+      type: p.type,
+      markdown: p.markdown,
+      updatedAt: p.updatedAt,
+    }));
+    const health = computeHealth({
+      pages: pagesForHealth,
+      now: s.ctx.now,
+      freshnessDays,
+      lint: findings,
+      backlog,
+      expected: TEMPLATES[template].collections
+        .map((x) => x.type)
+        .filter((t) => !SKIP_TYPES.has(t)),
+      skipTypes: SKIP_TYPES,
+    });
+    seen.push({
+      brain,
+      pages: bundle.pages,
+      visible,
+      ok,
+      config: bundle.config,
+      template,
+      publication: effectivePublication(brain.facts, bundle.config.publication),
+      freshnessDays,
+      findings,
+      backlog,
+      health,
+    });
+
+    const visibleFacts = bundle.facts.filter(
+      (f) => !f.sourceIds.length || f.sourceIds.every((id) => ok.has(id)),
+    );
+    const pendingItems: SafePendingItem[] = parsedPending.map(
+      ({ item, propTitle, rationale, srcs }) => {
+        const readable = srcs.every((id) => ok.has(id));
+        return {
+          id: item.id,
+          kind: item.kind.startsWith("wiki_") ? "wiki_proposal" : item.kind,
+          title: readable ? propTitle || item.label : "Restricted proposal",
+          summary: readable ? rationale : "",
+          createdAt: item.createdAt,
+          readable,
+        };
+      },
+    );
+
+    const bid = brain.param;
+    factsByBrain.set(bid, visibleFacts);
+    pendingByBrain.set(bid, pendingItems.length);
+    pendingItemsByBrain.set(bid, pendingItems);
+    gapsByBrain.set(bid, bundle.gaps.length);
+    gapsListByBrain.set(bid, bundle.gaps);
+  }
+
+  const perBrain = seen.map((x) => ({
+    brain: x.brain,
+    visibleFacts: factsByBrain.get(x.brain.param) ?? [],
+    pendingItems: pendingItemsByBrain.get(x.brain.param) ?? [],
+    gaps: gapsListByBrain.get(x.brain.param) ?? [],
+  }));
 
   const collectionCounts: Record<string, number> = {};
   let totalPages = 0;
@@ -572,6 +758,7 @@ export async function buildProfileSnapshot(
     gapsByBrain,
     gapsListByBrain,
     topicsByBrain,
+    memByBrain,
   };
 }
 

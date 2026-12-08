@@ -8,9 +8,61 @@ interface Entry {
 }
 
 const DEFAULT_TTL_MS = 30_000;
+const SESSION_TTL_MS = 60_000;
+const SESSION_PREFIX = "sec_swr_v1:";
+const PERSIST_PATTERNS = ["brains:nav", "home:", "excom", "brains:showcase", "graph:"];
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 const listeners = new Set<(prefix?: string) => void>();
+
+function canUseSession(): boolean {
+  return typeof sessionStorage !== "undefined" && import.meta.env.MODE !== "test";
+}
+
+function shouldPersist(key: string): boolean {
+  const bare = key.replace(/^\d+:/, "");
+  return PERSIST_PATTERNS.some((p) => bare.startsWith(p));
+}
+
+function writeSession(key: string, entry: Entry): void {
+  if (!canUseSession() || !shouldPersist(key)) return;
+  try {
+    const raw = JSON.stringify(entry);
+    if (raw.length <= 260_000) sessionStorage.setItem(SESSION_PREFIX + key, raw);
+  } catch {
+    // storage quota full or private mode
+  }
+}
+
+function readSession<T>(key: string, maxAgeMs: number): T | null {
+  if (!canUseSession() || !shouldPersist(key)) return null;
+  try {
+    const raw = sessionStorage.getItem(SESSION_PREFIX + key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Entry;
+    if (!parsed || typeof parsed.at !== "number") return null;
+    if (Date.now() - parsed.at > Math.max(maxAgeMs, SESSION_TTL_MS)) return null;
+    store.set(key, parsed);
+    return parsed.data as T;
+  } catch {
+    return null;
+  }
+}
+
+function clearSessionPrefix(prefix?: string): void {
+  if (!canUseSession()) return;
+  try {
+    const match = SESSION_PREFIX + (prefix ?? "");
+    const toRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k?.startsWith(match)) toRemove.push(k);
+    }
+    for (const k of toRemove) sessionStorage.removeItem(k);
+  } catch {
+    // ignore
+  }
+}
 
 let channel: BroadcastChannel | null = null;
 try {
@@ -29,6 +81,7 @@ try {
 }
 
 function dropLocal(prefix?: string): void {
+  clearSessionPrefix(prefix);
   if (!prefix) {
     store.clear();
     return;
@@ -47,13 +100,16 @@ export function swrSubscribe(fn: (prefix?: string) => void): () => void {
 
 export function swrPeek<T>(key: string, maxAgeMs = DEFAULT_TTL_MS): T | null {
   const hit = store.get(key);
-  if (!hit) return null;
-  if (Date.now() - hit.at > maxAgeMs) return null;
-  return hit.data as T;
+  if (hit) {
+    if (Date.now() - hit.at <= maxAgeMs) return hit.data as T;
+  }
+  return readSession<T>(key, maxAgeMs);
 }
 
 export function swrSet<T>(key: string, data: T): void {
-  store.set(key, { at: Date.now(), data });
+  const entry = { at: Date.now(), data };
+  store.set(key, entry);
+  writeSession(key, entry);
 }
 
 export function swrFetch<T>(key: string, loader: () => Promise<T>): Promise<T> {
@@ -61,7 +117,9 @@ export function swrFetch<T>(key: string, loader: () => Promise<T>): Promise<T> {
   if (active) return active as Promise<T>;
   const p = loader()
     .then((data) => {
-      store.set(key, { at: Date.now(), data });
+      const entry = { at: Date.now(), data };
+      store.set(key, entry);
+      writeSession(key, entry);
       return data;
     })
     .finally(() => {
@@ -92,6 +150,7 @@ export function swrInvalidate(prefix?: string): void {
 }
 
 export function swrClear(): void {
+  clearSessionPrefix();
   store.clear();
   inflight.clear();
 }

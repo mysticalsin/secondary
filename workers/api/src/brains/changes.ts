@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { requireOrg, viewOf } from "../auth.ts";
 import { humanIdsOf } from "../human.ts";
 import { mapBatchedSettled } from "../lib/batch.ts";
+import { withFastCache } from "../lib/fast-cache.ts";
 import type { AppDeps, AppEnv } from "../types.ts";
 import { bad, notFound, sess } from "../ux/util.ts";
 import {
@@ -85,164 +86,181 @@ export function changesRoutes(_deps: AppDeps): Hono<AppEnv> {
       }
     }
 
-    const opened = (
-      await mapBatchedSettled(targetParams, 8, (p) => brainOf(c, p.param, humanIds), "changes_open")
-    ).filter((b): b is Brain => b !== null);
-    if (!opened.length && brainFilter !== "all") throw notFound();
-
-    const since = s.ctx.now - days * DAY_MS;
-    const perBrain = (
-      await mapBatchedSettled(
-        opened,
-        8,
-        async (b) => {
-          const bundle = await b.stub.brainChangesBundle(since, 25);
-          return { b, rows: bundle.rows, pageById: new Map(bundle.pages.map((p) => [p.id, p])) };
-        },
-        "changes_bundle",
-      )
-    ).filter((x): x is NonNullable<typeof x> => x !== null);
-
-    // Batch source-ACL verification across all candidate diff lines & current page citations
-    const oks = await readableMany(
+    const { data, hit } = await withFastCache(
       c,
-      perBrain.map((x) => ({
-        w: { view: x.b.view, personal: x.b.personal, stub: x.b.stub },
-        ids: [
-          ...x.rows.flatMap((row) => row.diff.flatMap((d) => citationsOf(d.text))),
-          ...x.rows.flatMap((row) => {
-            const p = x.pageById.get(row.pageId);
-            return p ? citationsOf(p.markdown) : [];
-          }),
-        ],
-      })),
-    );
+      `changes:${brainFilter}:${days}:${limit}:${q}`,
+      async () => {
+        const opened = (
+          await mapBatchedSettled(
+            targetParams,
+            24,
+            (p) => brainOf(c, p.param, humanIds),
+            "changes_open",
+          )
+        ).filter((b): b is Brain => b !== null);
+        if (!opened.length && brainFilter !== "all") throw notFound();
 
-    interface ChangeItem {
-      id: string;
-      brainId: string;
-      brainName: string;
-      departmentName: string;
-      pageId: string;
-      title: string;
-      pageType: string;
-      origin: string;
-      revision: number;
-      prevRevision: number | null;
-      change: "new" | "updated";
-      at: string;
-      actor: string | null;
-      added: number;
-      removed: number;
-      diff: DiffLine[];
-    }
+        const since = s.ctx.now - days * DAY_MS;
+        const perBrain = (
+          await mapBatchedSettled(
+            opened,
+            24,
+            async (b) => {
+              const bundle = await b.stub.brainChangesBundle(since, 25);
+              return {
+                b,
+                rows: bundle.rows,
+                pageById: new Map(bundle.pages.map((p) => [p.id, p])),
+              };
+            },
+            "changes_bundle",
+          )
+        ).filter((x): x is NonNullable<typeof x> => x !== null);
 
-    const items: ChangeItem[] = [];
+        // Batch source-ACL verification across all candidate diff lines & current page citations
+        const oks = await readableMany(
+          c,
+          perBrain.map((x) => ({
+            w: { view: x.b.view, personal: x.b.personal, stub: x.b.stub },
+            ids: [
+              ...x.rows.flatMap((row) => row.diff.flatMap((d) => citationsOf(d.text))),
+              ...x.rows.flatMap((row) => {
+                const p = x.pageById.get(row.pageId);
+                return p ? citationsOf(p.markdown) : [];
+              }),
+            ],
+          })),
+        );
 
-    for (let i = 0; i < perBrain.length; i++) {
-      const entry = perBrain[i];
-      const ok = oks[i];
-      if (!entry || !ok) continue;
-      const { b, rows, pageById } = entry;
-      const editor = b.can.edit && ["editor", "steward", "owner"].includes(roleOfBrain(b));
-      const deptId = b.vn?.dept ?? (b.vn?.kind === "department" ? b.vn.id : null);
-      const departmentName =
-        b.param === "core"
-          ? "Company Global"
-          : b.param === "me"
-            ? "Personal Brain"
-            : b.vn?.kind === "account"
-              ? "Strategic Accounts"
-              : ((deptId ? org.nodes.get(deptId)?.label : null) ?? b.label);
-
-      const unlink = await hiddenLinkFilter(
-        c,
-        { view: b.view, personal: b.personal, stub: b.stub },
-        rows.flatMap((r) => r.diff.map((d) => d.text)),
-      );
-
-      for (const row of rows) {
-        const curPage = pageById.get(row.pageId);
-        if (!curPage || !pageVisible(citationsOf(curPage.markdown), ok)) continue;
-
-        const safeDiff: DiffLine[] = row.diff.flatMap((d) => {
-          // Never expose deleted text from a hidden prior revision to non-editors
-          if (row.prevHidden && !editor && d.type === "del") return [];
-          const masked = lineReadable(d.text, ok) ? d.text : `- ${RESTRICTED}`;
-          return [{ type: d.type, text: unlink(masked) }];
-        });
-
-        const added = safeDiff.filter((d) => d.type === "add").length;
-        const removed = safeDiff.filter((d) => d.type === "del").length;
-        if (added === 0 && removed === 0) continue;
-
-        const safeTitle = pageVisible(
-          citationsOf(
-            safeDiff
-              .filter((d) => d.type !== "del")
-              .map((d) => d.text)
-              .join("\n"),
-          ),
-          ok,
-        )
-          ? row.title
-          : RESTRICTED;
-
-        if (
-          q &&
-          !safeTitle.toLowerCase().includes(q) &&
-          !b.label.toLowerCase().includes(q) &&
-          !departmentName.toLowerCase().includes(q) &&
-          !safeDiff.some((d) => d.text.toLowerCase().includes(q))
-        ) {
-          continue;
+        interface ChangeItem {
+          id: string;
+          brainId: string;
+          brainName: string;
+          departmentName: string;
+          pageId: string;
+          title: string;
+          pageType: string;
+          origin: string;
+          revision: number;
+          prevRevision: number | null;
+          change: "new" | "updated";
+          at: string;
+          actor: string | null;
+          added: number;
+          removed: number;
+          diff: DiffLine[];
         }
 
-        items.push({
-          id: `${b.param}:${row.pageId}:r${row.revision}`,
-          brainId: b.param,
-          brainName: b.label,
-          departmentName,
-          pageId: row.pageId,
-          title: safeTitle,
-          pageType: row.type,
-          origin: row.origin,
-          revision: row.revision,
-          prevRevision: row.prevRevision,
-          change: row.change,
-          at: new Date(row.at).toISOString(),
-          actor: row.actor,
-          added,
-          removed,
-          diff: safeDiff,
-        });
-      }
-    }
+        const items: ChangeItem[] = [];
 
-    // Prioritize updated multi-revision diffs cleanly by date DESC (tie-break: updated before initial seed)
-    items.sort(
-      (a, z) =>
-        z.at.localeCompare(a.at) ||
-        Number(z.change === "updated") - Number(a.change === "updated") ||
-        z.revision - a.revision,
+        for (let i = 0; i < perBrain.length; i++) {
+          const entry = perBrain[i];
+          const ok = oks[i];
+          if (!entry || !ok) continue;
+          const { b, rows, pageById } = entry;
+          const editor = b.can.edit && ["editor", "steward", "owner"].includes(roleOfBrain(b));
+          const deptId = b.vn?.dept ?? (b.vn?.kind === "department" ? b.vn.id : null);
+          const departmentName =
+            b.param === "core"
+              ? "Company Global"
+              : b.param === "me"
+                ? "Personal Brain"
+                : b.vn?.kind === "account"
+                  ? "Strategic Accounts"
+                  : ((deptId ? org.nodes.get(deptId)?.label : null) ?? b.label);
+
+          const unlink = await hiddenLinkFilter(
+            c,
+            { view: b.view, personal: b.personal, stub: b.stub },
+            rows.flatMap((r) => r.diff.map((d) => d.text)),
+          );
+
+          for (const row of rows) {
+            const curPage = pageById.get(row.pageId);
+            if (!curPage || !pageVisible(citationsOf(curPage.markdown), ok)) continue;
+
+            const safeDiff: DiffLine[] = row.diff.flatMap((d) => {
+              // Never expose deleted text from a hidden prior revision to non-editors
+              if (row.prevHidden && !editor && d.type === "del") return [];
+              const masked = lineReadable(d.text, ok) ? d.text : `- ${RESTRICTED}`;
+              return [{ type: d.type, text: unlink(masked) }];
+            });
+
+            const added = safeDiff.filter((d) => d.type === "add").length;
+            const removed = safeDiff.filter((d) => d.type === "del").length;
+            if (added === 0 && removed === 0) continue;
+
+            const safeTitle = pageVisible(
+              citationsOf(
+                safeDiff
+                  .filter((d) => d.type !== "del")
+                  .map((d) => d.text)
+                  .join("\n"),
+              ),
+              ok,
+            )
+              ? row.title
+              : RESTRICTED;
+
+            if (
+              q &&
+              !safeTitle.toLowerCase().includes(q) &&
+              !b.label.toLowerCase().includes(q) &&
+              !departmentName.toLowerCase().includes(q) &&
+              !safeDiff.some((d) => d.text.toLowerCase().includes(q))
+            ) {
+              continue;
+            }
+
+            items.push({
+              id: `${b.param}:${row.pageId}:r${row.revision}`,
+              brainId: b.param,
+              brainName: b.label,
+              departmentName,
+              pageId: row.pageId,
+              title: safeTitle,
+              pageType: row.type,
+              origin: row.origin,
+              revision: row.revision,
+              prevRevision: row.prevRevision,
+              change: row.change,
+              at: new Date(row.at).toISOString(),
+              actor: row.actor,
+              added,
+              removed,
+              diff: safeDiff,
+            });
+          }
+        }
+
+        // Prioritize updated multi-revision diffs cleanly by date DESC (tie-break: updated before initial seed)
+        items.sort(
+          (a, z) =>
+            z.at.localeCompare(a.at) ||
+            Number(z.change === "updated") - Number(a.change === "updated") ||
+            z.revision - a.revision,
+        );
+
+        const capped = items.slice(0, limit);
+
+        return {
+          days,
+          total: items.length,
+          updatedCount: items.filter((x) => x.change === "updated").length,
+          items: capped,
+          brains: allAdmitted
+            .map((p) => ({
+              id: p.param,
+              label: p.vn?.label ?? (p.param === "me" ? "Personal Brain" : "Company Global"),
+            }))
+            .sort((a, z) => a.label.localeCompare(z.label)),
+        };
+      },
     );
 
-    const capped = items.slice(0, limit);
-
     c.header("Cache-Control", "no-store");
-    c.header("Server-Timing", `md_changes;dur=${Date.now() - t0}`);
-    return c.json({
-      days,
-      total: items.length,
-      updatedCount: items.filter((x) => x.change === "updated").length,
-      items: capped,
-      brains: allAdmitted
-        .map((p) => ({
-          id: p.param,
-          label: p.vn?.label ?? (p.param === "me" ? "Personal Brain" : "Company Global"),
-        }))
-        .sort((a, z) => a.label.localeCompare(z.label)),
-    });
+    c.header("Server-Timing", `md_changes;dur=${Date.now() - t0};desc="${hit ? "hit" : "miss"}"`);
+    return c.json(data);
   });
 
   // ---- 2. SSRF-Safe Read-Only GitHub Repository .md Change Tracker ----

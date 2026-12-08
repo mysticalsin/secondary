@@ -73,6 +73,13 @@ export interface McpConnectionRecord {
   updatedAt: number;
 }
 
+export interface McpToolPoisonWarning {
+  toolName: string;
+  ruleId: string;
+  severity: string;
+  reason: string;
+}
+
 /** Public view sent to clients: never carries decrypted or encrypted secret material. */
 export interface McpConnectionView {
   id: string;
@@ -93,6 +100,7 @@ export interface McpConnectionView {
   serverInfo: { name: string; version?: string } | null;
   discoveredTools: McpToolDef[];
   discoveredResources: McpResourceDef[];
+  poisonWarnings: McpToolPoisonWarning[];
   lastSyncAt: string | null;
   lastStatus: "idle" | "ok" | "error";
   lastLatencyMs: number | null;

@@ -15,3 +15,5 @@ worker-configuration.d.ts
 .worktrees/
 .dev/
 e2e/screens/
+packages/rust-core/target/
+

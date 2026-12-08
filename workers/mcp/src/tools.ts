@@ -45,6 +45,9 @@ export const TOOL_NAMES = [
   "memory_consolidate",
   "excom_brief",
   "excom_stress_test",
+  "beacon_sessions",
+  "beacon_distill_candidate",
+  "beacon_promote_skill",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -80,6 +83,9 @@ export const TOOL_SCOPES: Record<ToolName, readonly [Scope, ...Scope[]]> = {
   memory_consolidate: ["secondary.read", "secondary.contribute"],
   excom_brief: ["secondary.read"],
   excom_stress_test: ["secondary.read"],
+  beacon_sessions: ["secondary.read"],
+  beacon_distill_candidate: ["secondary.read", "secondary.contribute"],
+  beacon_promote_skill: ["secondary.read"],
 };
 
 const MAX_TEXT = 60_000;
@@ -873,6 +879,96 @@ export function buildServer({ env, caller }: ServerDeps): McpServer {
           }),
           len("conflicts"),
         ),
+      ),
+  );
+
+  server.registerTool(
+    "beacon_sessions",
+    {
+      title: "Agent Beacon sessions and threat findings",
+      description:
+        "Inspect cross-harness AI agent sessions (Claude Code, Cursor, Codex, OpenCode, Gemini CLI), Rust WASM and Beacon OWASP LLM01 threat detections, and review-gated memory candidates strictly filtered to the caller's admitted brains.",
+      inputSchema: z.object({
+        brain: wikiWs
+          .optional()
+          .describe("Optional brain id (or me); omit for cross-brain Beacon overview"),
+        limit: z.number().int().min(1).max(50).optional(),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("beacon_sessions"),
+    },
+    ({ brain, limit }) =>
+      run("beacon_sessions", brain ? [brain] : [], async (api) => {
+        const path = brain
+          ? `/v1/brains/${q(brain)}/beacon/sessions${limit ? `?limit=${limit}` : ""}`
+          : "/v1/beacon/overview";
+        return fromApi(await api.get(path), len("sessions"));
+      }),
+  );
+
+  server.registerTool(
+    "beacon_distill_candidate",
+    {
+      title: "Submit a review-gated Beacon learning candidate",
+      description:
+        "Distill a reusable workflow, debugging pattern, correction, gotcha, or convention from a coding harness session into a brain's human review queue. Never auto-approves; a human must confirm it in Secondary before it enters Living Memory.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Target brain id (or me)"),
+        kind: z
+          .enum(["workflow", "correction", "debugging_pattern", "gotcha", "convention"])
+          .default("workflow"),
+        title: z.string().trim().min(3).max(160).describe("Short lesson title"),
+        applicability: z
+          .string()
+          .trim()
+          .min(4)
+          .max(320)
+          .optional()
+          .describe("When future sessions should apply this lesson"),
+        body: z.string().trim().min(8).max(4000).describe("Verified steps, fix, or gotcha"),
+        harness: z.string().trim().min(2).max(48).optional().describe("Source harness name"),
+        sessionId: z.string().trim().min(2).max(96).optional(),
+        tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+      }),
+      annotations: draft,
+      scopeChallenge: challenge("beacon_distill_candidate"),
+    },
+    ({ brain, kind, title, applicability, body, harness, sessionId, tags }) =>
+      run("beacon_distill_candidate", [brain], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/beacon/candidates`, {
+            kind,
+            title,
+            body,
+            ...(applicability ? { applicability } : {}),
+            ...(harness ? { harness } : {}),
+            ...(sessionId ? { sessionId } : {}),
+            ...(tags?.length ? { tags } : {}),
+          }),
+          () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "beacon_promote_skill",
+    {
+      title: "Export memory as portable Agent Skill (SKILL.md)",
+      description:
+        "Compile an approved Secondary Living Memory unit or Beacon candidate into a portable .agents/skills/<slug>/SKILL.md file with provenance frontmatter, scrubbed via Memory Defense and strictly checked against caller source ACLs.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Brain id (or me)"),
+        memoryId: z
+          .string()
+          .regex(/^[A-Za-z0-9_.:-]{2,96}$/)
+          .describe("Memory unit id (mem_...) or Beacon candidate id (bcand_...)"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("beacon_promote_skill"),
+    },
+    ({ brain, memoryId }) =>
+      run("beacon_promote_skill", [brain, memoryId], async (api) =>
+        fromApi(await api.get(`/v1/brains/${q(brain)}/beacon/skills/${q(memoryId)}`), () => 1),
       ),
   );
 

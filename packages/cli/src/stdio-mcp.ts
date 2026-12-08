@@ -284,6 +284,56 @@ export const SECONDARY_STDIO_TOOLS: readonly StdioToolDef[] = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
+  {
+    name: "beacon_sessions",
+    description:
+      "Inspect cross-harness Agent Beacon sessions, OWASP LLM01 / Rust WASM threat findings, and pending distilled lessons across admitted brains.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        brainId: { type: "string", description: "Optional brain id or 'me'" },
+        limit: { type: "number" },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
+  {
+    name: "beacon_distill_candidate",
+    description:
+      "Submit a review-gated learning candidate from a coding session into a brain's human review queue (never auto-approves).",
+    inputSchema: {
+      type: "object",
+      required: ["brainId", "title", "body"],
+      properties: {
+        brainId: { type: "string" },
+        kind: {
+          type: "string",
+          enum: ["workflow", "correction", "debugging_pattern", "gotcha", "convention"],
+        },
+        title: { type: "string" },
+        applicability: { type: "string" },
+        body: { type: "string" },
+        harness: { type: "string" },
+        sessionId: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: "beacon_promote_skill",
+    description:
+      "Compile an approved Secondary Living Memory or Beacon candidate into a portable .agents/skills/<slug>/SKILL.md file.",
+    inputSchema: {
+      type: "object",
+      required: ["brainId", "memoryId"],
+      properties: {
+        brainId: { type: "string" },
+        memoryId: { type: "string" },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
 ];
 
 async function dispatchStdioTool(
@@ -380,6 +430,24 @@ async function dispatchStdioTool(
           : {}),
         ...(str("asOf") ? { asOf: str("asOf") } : {}),
       });
+    case "beacon_sessions":
+      return str("brainId")
+        ? client.beaconSessions(str("brainId"), typeof args.limit === "number" ? args.limit : 30)
+        : client.beaconOverview();
+    case "beacon_distill_candidate":
+      return client.beaconCreateCandidate(str("brainId"), {
+        ...(str("kind") ? { kind: str("kind") } : {}),
+        title: str("title"),
+        ...(str("applicability") ? { applicability: str("applicability") } : {}),
+        body: str("body"),
+        ...(str("harness") ? { harness: str("harness") } : {}),
+        ...(str("sessionId") ? { sessionId: str("sessionId") } : {}),
+        ...(Array.isArray(args.tags)
+          ? { tags: args.tags.filter((x): x is string => typeof x === "string") }
+          : {}),
+      });
+    case "beacon_promote_skill":
+      return client.beaconSkill(str("brainId"), str("memoryId"));
     default:
       throw new Error(`Unknown tool: ${name}`);
   }

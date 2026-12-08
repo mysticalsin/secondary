@@ -79,6 +79,12 @@ export interface McpConnection {
   serverInfo: { name: string; version?: string } | null;
   discoveredTools: McpToolDef[];
   discoveredResources: McpResourceDef[];
+  poisonWarnings?: {
+    toolName: string;
+    ruleId: string;
+    severity: string;
+    reason: string;
+  }[];
   lastSyncAt: string | null;
   lastStatus: "idle" | "ok" | "error";
   lastLatencyMs: number | null;
@@ -305,6 +311,8 @@ export interface FederatedGraphNode {
   pageType?: string;
   revision?: number;
   entityType?: string;
+  fx?: number;
+  fy?: number;
 }
 
 export interface FederatedGraphEdge {
@@ -330,6 +338,11 @@ export interface FederatedGraphResponse {
     crossBrainBridges: number;
     conflicts: number;
     causalLinks: number;
+  };
+  engine?: {
+    rustWasm: boolean;
+    version?: number;
+    layoutMs?: number | null;
   };
   scopes: {
     departments: { id: string; label: string; group: string }[];
@@ -1048,4 +1061,243 @@ export const memoryApi = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+};
+
+// ---- Agent Beacon: Cross-Harness Telemetry, Threat Engine & Portable Skill Loop ----
+
+export type BeaconSeverity = "info" | "low" | "medium" | "high" | "critical";
+export type BeaconCandidateKind =
+  | "workflow"
+  | "correction"
+  | "debugging_pattern"
+  | "gotcha"
+  | "convention";
+
+export interface BeaconSessionView {
+  sessionId: string;
+  harness: string;
+  title: string;
+  repository: string | null;
+  branch: string | null;
+  authorId: string;
+  eventCount: number;
+  findingCount: number;
+  highestSeverity: BeaconSeverity | null;
+  totalTokensIn: number;
+  totalTokensOut: number;
+  startedAt: string;
+  endedAt: string;
+  ingestedAt: number;
+  seeded: boolean;
+  brainId?: string;
+  brainLabel?: string;
+}
+
+export interface BeaconEventView {
+  id: string;
+  sessionId: string;
+  sequence: number;
+  timestamp: string;
+  harness: string;
+  collectionMethod: string;
+  fidelity: string;
+  action: string;
+  category: string;
+  status: "ok" | "error" | "denied";
+  promptText: string | null;
+  command: string | null;
+  filePath: string | null;
+  toolName: string | null;
+  toolDescription: string | null;
+  mcpServer: string | null;
+  tokensIn: number;
+  tokensOut: number;
+  detail: string | null;
+  redactedTypes: string[];
+}
+
+export interface BeaconFindingView {
+  id: string;
+  sessionId: string;
+  ruleId: string;
+  title: string;
+  severity: BeaconSeverity;
+  category: string;
+  owaspLlm?: string;
+  mitreAtlas?: string;
+  reason: string;
+  harness: string;
+  eventIds: string[];
+  evidence: string;
+  detectedAt: string;
+  brainId?: string;
+  brainLabel?: string;
+}
+
+export interface BeaconCandidateView {
+  id: string;
+  sessionId: string | null;
+  harness: string;
+  kind: BeaconCandidateKind;
+  title: string;
+  applicability: string;
+  body: string;
+  tags: string[];
+  evidenceEventIds: string[];
+  confidence: number;
+  status: "pending" | "approved" | "rejected";
+  authorId: string;
+  reviewerId: string | null;
+  reviewedAt: number | null;
+  memoryUnitId: string | null;
+  createdAt: number;
+  brainId?: string;
+  brainLabel?: string;
+  canDecide?: boolean;
+}
+
+export interface BeaconSkillExport {
+  ok: true;
+  brainId: string;
+  brainLabel: string;
+  memoryId: string;
+  slug: string;
+  path: string;
+  content: string;
+}
+
+export interface BeaconOverviewResponse {
+  engine: {
+    rustWasm: boolean;
+    version: number;
+    rulesActive: number;
+    standards: string[];
+  };
+  counts: {
+    sessions: number;
+    findings: number;
+    highOrCritical: number;
+    pendingCandidates: number;
+    approvedCandidates: number;
+    mcpPoisonedTools: number;
+    harnesses: { name: string; count: number }[];
+  };
+  brains: {
+    id: string;
+    label: string;
+    personal: boolean;
+    canContribute: boolean;
+    canDecide: boolean;
+    sessionCount: number;
+    findingCount: number;
+    pendingCandidates: number;
+  }[];
+  sessions: BeaconSessionView[];
+  findings: BeaconFindingView[];
+  candidates: BeaconCandidateView[];
+  mcpPoisonAlerts: {
+    connectionId: string;
+    connectionName: string;
+    toolName: string;
+    ruleId: string;
+    severity: string;
+    reason: string;
+  }[];
+}
+
+export interface BeaconSessionDetailResponse {
+  brainId: string;
+  brainLabel: string;
+  canContribute: boolean;
+  canDecide: boolean;
+  session: BeaconSessionView;
+  events: BeaconEventView[];
+  findings: BeaconFindingView[];
+  candidates: BeaconCandidateView[];
+}
+
+export interface BeaconScanResponse {
+  ok: true;
+  rustWasm: boolean;
+  eventsScanned: number;
+  toolsScanned: number;
+  findings: BeaconFindingView[];
+  poisonedTools: {
+    toolName: string;
+    poisoned: boolean;
+    ruleId: string | null;
+    severity: string | null;
+    reason: string | null;
+  }[];
+  redactedTypes: string[];
+  distilledPreview: {
+    kind: BeaconCandidateKind;
+    title: string;
+    applicability: string;
+    body: string;
+    tags: string[];
+    confidence: number;
+  } | null;
+}
+
+export const beaconApi = {
+  overview: () => req<BeaconOverviewResponse>("/v1/beacon/overview"),
+  sessionDetail: (brainId: string, sessionId: string) =>
+    req<BeaconSessionDetailResponse>(
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+  distillSession: (
+    brainId: string,
+    sessionId: string,
+    body?: { title?: string; applicability?: string; body?: string; kind?: BeaconCandidateKind },
+  ) =>
+    req<{ ok: true; candidate: BeaconCandidateView }>(
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/sessions/${encodeURIComponent(sessionId)}/distill`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+    ),
+  reviewCandidate: (
+    brainId: string,
+    candidateId: string,
+    decision: "approve" | "reject",
+    edits?: { title?: string; applicability?: string; body?: string },
+  ) =>
+    req<{
+      ok: true;
+      candidate: BeaconCandidateView;
+      memoryUnitId: string | null;
+      skill: { slug: string; path: string; content: string } | null;
+    }>(
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/candidates/${encodeURIComponent(candidateId)}/review`,
+      { method: "POST", body: JSON.stringify({ decision, ...(edits ?? {}) }) },
+    ),
+  scan: (body: { jsonl?: string; events?: unknown[]; tools?: unknown[] }) =>
+    req<BeaconScanResponse>("/v1/beacon/scan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ingest: (
+    brainId: string,
+    body: {
+      jsonl?: string;
+      events?: unknown[];
+      harness?: string;
+      title?: string;
+      repository?: string;
+      branch?: string;
+    },
+  ) =>
+    req<{
+      ok: true;
+      session: BeaconSessionView;
+      eventsIngested: number;
+      findings: BeaconFindingView[];
+      redactedTypes: string[];
+    }>(`/v1/brains/${encodeURIComponent(brainId)}/beacon/ingest`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  exportSkill: (brainId: string, memoryId: string) =>
+    req<BeaconSkillExport>(
+      `/v1/brains/${encodeURIComponent(brainId)}/beacon/skills/${encodeURIComponent(memoryId)}`,
+    ),
 };

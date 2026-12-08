@@ -394,7 +394,7 @@ function ExplainDrawer({
 
 export function Home() {
   const { t, lang } = useI18n();
-  const { me, say } = useApp();
+  const { me, epoch, say } = useApp();
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const [pinning, setPinning] = useState(false);
@@ -439,7 +439,9 @@ export function Home() {
     setSp(nextSp, { replace: true });
   };
 
-  const home = useApi(() => adaptiveHomeApi.home(lens, lang), [lens, lang]);
+  const home = useApi(() => adaptiveHomeApi.home(lens, lang), [lens, lang, epoch], {
+    swrKey: `${epoch}:home:${lens}:${lang}`,
+  });
   const name = displayName(me).split(" ")[0] ?? "";
 
   const pinCurrent = async () => {

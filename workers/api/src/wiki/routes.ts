@@ -119,7 +119,7 @@ export async function readableMany(
   const s = sess(c);
   const cache = accessCache.get(c.req.raw) ?? new Map<string, boolean>();
   accessCache.set(c.req.raw, cache);
-  const perGroup = await mapBatched(groups, 10, async (g) => {
+  const perGroup = await mapBatched(groups, 24, async (g) => {
     const unique = [...new Set(g.ids)];
     if (!unique.length) return [];
     const refs = await g.w.stub.wikiSourceRefs(unique);

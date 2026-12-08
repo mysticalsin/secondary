@@ -70,7 +70,7 @@ export async function seeBrains(c: C, brains: Brain[]): Promise<Seen[]> {
   const s = sess(c);
   const settled = await mapBatchedSettled(
     brains,
-    10,
+    24,
     async (b) => {
       const bundle = await b.stub.brainSeeBundle(s.ctx.now);
       return {

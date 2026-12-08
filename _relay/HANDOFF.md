@@ -1,5 +1,28 @@
 # HANDOFF
 
+## Live Cloudflare `dev` Update: Rust WebAssembly Core (`@secondary/rust-core`) + Agent Beacon Integration (2026-12-08)
+
+Delivered two consecutive upgrades together, verified end to end across Rust `cargo test`, Vitest, and real multi-worker live E2E (`18/18` routes `200 OK`), and deployed live to Cloudflare:
+
+- `secondary-api-dev`: Version `70b5e84a-1d9c-46ea-91bf-a944a6ef5363` (`40` newly uploaded SPA assets including `BeaconHub-d42UffCH.js`, compiled Rust WASM bundled inside `2732.01 KiB` Worker, `38 ms` startup, all `12` secrets intact).
+- `secondary-mcp-dev`: Version `1283fbe4-96e5-4d0b-9f87-cef37cc2f9d8` (`33` OAuth MCP tools, all `3` secrets intact, live `/health` `200`).
+
+- **Rust WebAssembly Edge Acceleration (`packages/rust-core`, `workers/api/src/lib/{rust,fast-cache}.ts`, `workers/api/src/workspace.ts`, `apps/web/src/lib/swr.ts`):**
+  - Built zero-dependency `@secondary/rust-core` compiled to `wasm32-unknown-unknown` (`wasm/secondary_core.wasm`, `64.5 KiB`) and imported statically inside Cloudflare Workers as `CompiledWasm` (preserving strict browser CSP with zero `unsafe-eval`).
+  - Offloaded 7 hot-path kernels to native Rust WASM (`rust_engine_version = 100`): exact Unicode `pg_trgm` trigram similarity (`trigram_similarity`), dense f32 cosine similarity (`cosine_f32`), O(N^2) damped force-directed Knowledge Graph layout (`force_layout`), 4-axis Memory Health scoring (`score_memory_health`), ExCom Exposure Radar scoring (`score_exposure`), line-level LCS diff (`lcs_diff_u32`), and OWASP LLM01 invisible/bidi Unicode smuggling scanning (`scan_invisible_smuggling`).
+  - Added single-wave composite Durable Object RPCs (`Workspace.brainCardBundle`, `Workspace.brainMasterBundle`), per-principal tenant-epoch-invalidated isolate fast-cache (`workers/api/src/lib/fast-cache.ts`), edge-precomputed `fx`/`fy` graph coordinates (0ms initial paint in `KnowledgeGraphCanvas.tsx`), and per-tab `sessionStorage` SWR instant paint.
+  - Cold Adaptive Home dropped from `2003 ms` to `798 ms` (`44 ms` warm isolate cache); Sidebar Nav dropped from `976 ms` to `430 ms`; Federated Knowledge Graph (190 nodes, 259 edges) runs in `298 ms`.
+- **Agent Beacon Integration (`Asymptote-Labs/agent-beacon` MIT pattern adapted for Secondary):**
+  - **Threat Detection Engine (`workers/api/src/beacon/threat-rules.ts`, `workers/api/src/mcp-hub/routes.ts`):** 11 deterministic OWASP LLM01 / MITRE ATLAS AML.T0051 rules including Rust WASM Unicode Tag/Bidi/ZWSP smuggling, MCP poisoned tool description detection (wired directly into External MCP Hub `defaultToolPolicy` auto-deny + `presentConnection` `poisonWarnings` + `McpHub.tsx` alerts), covert action / decode-and-execute / markdown-image exfiltration, and ordered multi-step `secret-read-then-egress` & `denied-then-executed` correlation.
+  - **Durable Object Telemetry, Review-Gated Memory Loop & Portable `SKILL.md` Compiler (`workers/api/src/beacon/{store,routes}.ts`, `workers/api/src/workspace.ts`):** Per-brain SQLite tables (`beacon_sessions`, `beacon_events`, `beacon_findings`, `beacon_candidates`) covered by GDPR M-02 wipe/pseudonymise and Memory Defense secret scrubbing on ingress. Full closed loop: `POST /brains/:id/beacon/ingest` -> trace replay -> `POST .../distill` -> **interactive-human-only** `POST .../candidates/:cid/review` (strictly `403` for PAT/MCP, requires `decide` rights + `audit()` receipt) -> auto-retains into Living Memory -> `GET .../skills/:memoryId` compiles scrubbed `.agents/skills/<slug>/SKILL.md` (with `filterReadableUnits` source-ACL check).
+  - **Dedicated `/beacon` Console, Remote OAuth MCP (33 Tools), `@secondary/cli` & Bundled Skills (`apps/web/src/views/beacon/BeaconHub.tsx`, `MemoryTab.tsx`, `workers/mcp/src/tools.ts`, `packages/cli/src/{cli,client,stdio-mcp}.ts`, `.agents/skills/`):**
+    - Lazy-loaded `/beacon` (`BeaconHub`, `24.49 kB` / `6.72 kB` gzip; `G then T` chord + Sidebar hover prefetch) with Sessions & Trace Replay, Review-Gated Learning Queue, Threat Detections & Live Rust WASM Scanner/Ingestor, and Harness Setup. Added 1-click **SKILL.md** export directly on every Living Memory unit in `MemoryTab.tsx`.
+    - Added 3 Remote OAuth MCP tools (`beacon_sessions`, `beacon_distill_candidate`, `beacon_promote_skill`; 33 tools total, mirrored in `secondary mcp serve`), CLI commands (`secondary beacon sessions|scan|push`, `secondary memory skill`), 3 portable repo skills under `.agents/skills/secondary-memory-{recall,distill,promote}/SKILL.md`, and idempotent Synthetic Seed v4 (`WIKI_SEED_VERSION = 4`) populating 5 cross-harness sessions (Claude Code, Cursor, Codex, OpenCode, Gemini CLI), 3 threat findings, and 4 review candidates.
+- **Verification Passed:**
+  - Rust `cargo test` (`5/5`), `@secondary/rust-core` Vitest (`6/6`), Biome 0 errors/0 warnings, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `node scripts/assert-eu.mjs dev`.
+  - Tests: `@secondary/contracts`, `@secondary/fixtures` (zero PII), `@secondary/cli`, `@secondary/web` (`14/14` files, `128/128` tests), `@secondary/mcp` (`12/12` files, `106/106` tests), `@secondary/api` (`7/7` suites, `70/70` tests including `beacon.test.ts` `5/5`, `security.test.ts`, `security-hardening.test.ts`).
+  - Live multi-worker E2E smoke test (`dev-all.mjs --no-build`): `18/18` routes `200 OK` verifying `rustWasmActive: true` (`version: 100`), `5` Beacon sessions, `3` threat findings, and `4` review candidates.
+
 ## Live Cloudflare `dev` Update: Main Page Visual Polish & Memory Health Remediation Plan (2026-12-07)
 
 Shipped and deployed live to `secondary-api-dev` (Version `745ce78c-43b3-45d8-8d64-c313f86f9a4d`, 39 newly uploaded SPA assets, all 12 secrets including `ALLOWED_EMAILS` & `BOOTSTRAP_GRANTS` intact):

@@ -308,8 +308,68 @@ function route(method: string, path: string, query: URLSearchParams): Response {
         },
       });
     if (path === "/v1/review") return j({ candidates: [{ id: "cand1", title: "Pricing FAQ" }] });
+    if (path === "/v1/beacon/overview")
+      return j({
+        engine: { rustWasm: true, version: 100, rulesActive: 11 },
+        counts: { sessions: 2, findings: 1, highOrCritical: 1, pendingCandidates: 1 },
+        sessions: [
+          {
+            sessionId: "bses_1",
+            brainId: "c_bid",
+            harness: "claude-code",
+            title: "Rust WASM edge build",
+            eventCount: 5,
+            findingCount: 0,
+          },
+        ],
+        findings: [],
+        candidates: [],
+      });
+    if (/^\/v1\/brains\/[^/]+\/beacon\/sessions$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brainId: "c_bid",
+        sessions: [
+          {
+            sessionId: "bses_1",
+            harness: "claude-code",
+            title: "Rust WASM edge build",
+            eventCount: 5,
+            findingCount: 0,
+          },
+        ],
+        findings: [],
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/beacon\/skills\/[^/]+$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        ok: true,
+        brainId: "c_bid",
+        memoryId: "mem_1",
+        slug: "eu-residency-check",
+        path: ".agents/skills/eu-residency-check/SKILL.md",
+        content: "---\nname: eu-residency-check\n---\n\n# EU Residency Check\n",
+      });
+    }
   }
   if (method === "POST") {
+    if (/^\/v1\/brains\/[^/]+\/beacon\/candidates$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j(
+        {
+          ok: true,
+          brainId: "c_bid",
+          candidate: {
+            id: "bcand_new01",
+            kind: "debugging_pattern",
+            title: "Fix wasm32 target",
+            status: "pending",
+          },
+        },
+        201,
+      );
+    }
     if (path === "/v1/agent/excom/stress-test") {
       return j({
         proposal: "Move enterprise tier-1 SLA to 45 days",
