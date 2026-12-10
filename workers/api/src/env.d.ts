@@ -75,4 +75,10 @@ interface Env {
   BOOTSTRAP_GRANTS?: string;
   /** Secret. Optional GitHub read-only token for repo Markdown change inspection (falls back to public API when unset). */
   GITHUB_TOKEN?: string;
+  /** Var. "true" enforces strict department-only isolation (zero cross-department shells, no everyone-reader on departments). */
+  STRICT_DEPARTMENT_ISOLATION?: string;
+  /** Var. Optional external Soul / Rain Skills Platform webhook origin (e.g. https://skills.soul.example) for signed soul.skill.v1 push. */
+  SOUL_PLATFORM_URL?: string;
+  /** Secret. Optional HMAC-SHA256 signing key for outbound Soul / Rain Skills Platform pushes. */
+  SOUL_PLATFORM_SECRET?: string;
 }

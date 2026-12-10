@@ -26,6 +26,35 @@ import { MEMORY_SNAPSHOT_TABLES, MEMORY_TABLES, MemoryBase } from "./memory/stor
 import { exportTables, replaceTables, type Snapshot } from "./ops-snapshot.ts";
 import { personalKindOf } from "./personal-kind.ts";
 import type { SensitivityFlag } from "./sensitivity.ts";
+import {
+  bumpMinorVersion,
+  type CustomSkillIdea,
+  compileSkillMarkdown,
+  computeSourceRevisionHash,
+  evaluateSkillDrift,
+  type LiveDirectiveBrief,
+  type LivePageBrief,
+  mineBrainSkillDrafts,
+  runSkillPreflightChecks,
+} from "./skills/miner.ts";
+import {
+  type BrainSkillRecord,
+  initSkillTables,
+  SKILL_TABLES,
+  type SkillRunRecord,
+  type SkillSoulPushInfo,
+  type SkillVisibility,
+  skillArchive,
+  skillCount,
+  skillGet,
+  skillList,
+  skillListRuns,
+  skillPseudonymise,
+  skillPublish,
+  skillRecordRun,
+  skillUpsert,
+  skillWipe,
+} from "./skills/store.ts";
 import type { SeedMemorySpec } from "./wiki/seed-memory.ts";
 import { WIKI_TABLES, type WikiBase } from "./wiki/store.ts";
 import { isWikiKind } from "./wiki/types.ts";
@@ -153,6 +182,7 @@ const SNAPSHOT_TABLES = [
   ...WIKI_TABLES,
   ...MEMORY_SNAPSHOT_TABLES,
   ...BEACON_TABLES,
+  ...SKILL_TABLES,
 ] as const;
 
 const requiredFor = (releaseTarget: string, plane: string): number =>
@@ -201,6 +231,7 @@ export class Workspace extends MemoryBase {
           created_at INTEGER NOT NULL, dispatched INTEGER NOT NULL DEFAULT 0);
       `);
       initBeaconTables(this.sql);
+      initSkillTables(this.sql);
     });
   }
 
@@ -225,6 +256,7 @@ export class Workspace extends MemoryBase {
         this.wikiReset();
         for (const t of MEMORY_TABLES) this.sql.exec(`DELETE FROM ${t}`);
         beaconWipe(this.sql);
+        skillWipe(this.sql);
       }
       for (const r of rows) {
         this.sql.exec(
@@ -982,6 +1014,7 @@ export class Workspace extends MemoryBase {
       this.wikiPseudonymise(from, to, aliases);
       this.memPseudonymise(from, to, aliases);
       beaconPseudonymise(this.sql, from, to);
+      skillPseudonymise(this.sql, from, to);
       for (const r of this.sql
         .exec("SELECT id, user_validated FROM items WHERE user_validated IS NOT NULL")
         .toArray()) {
@@ -1194,6 +1227,337 @@ export class Workspace extends MemoryBase {
 
   brainBeaconBundle(limit = 15) {
     return beaconBrainSummary(this.sql, limit);
+  }
+
+  // ---- Centralized Enterprise Skills Engine (Isolated per Department Durable Object) ----
+
+  private collectLiveSkillInputs(): {
+    pages: LivePageBrief[];
+    directives: LiveDirectiveBrief[];
+    memories: {
+      id: string;
+      bankType: string;
+      text: string;
+      context: string;
+      tags: string[];
+      confidence: number;
+    }[];
+    gaps: { id: string; question: string; asks: number; status: string }[];
+    beaconSessions: { sessionId: string; harness: string; title: string; eventCount: number }[];
+  } {
+    const pages: LivePageBrief[] = this.wikiPages()
+      .filter((p) => p.status === "published")
+      .slice(0, 40)
+      .map((p) => ({
+        id: p.id,
+        title: p.title,
+        type: p.type,
+        revision: p.revision,
+        markdown: p.markdown.slice(0, 1500),
+        updatedAt: p.updatedAt,
+      }));
+    const dirRows = this.memList({ types: ["directive"], limit: 30 });
+    const directives: LiveDirectiveBrief[] = dirRows.map((d) => ({
+      id: d.id,
+      title:
+        (typeof d.meta?.title === "string" && d.meta.title.trim()) ||
+        d.context ||
+        "Standing Directive",
+      text: d.text,
+      active: d.status === "active",
+    }));
+    const memRows = this.memList({ types: ["world", "experience", "observation"], limit: 40 });
+    const memories = memRows.map((m) => ({
+      id: m.id,
+      bankType: m.bankType,
+      text: m.text,
+      context: m.context,
+      tags: m.tags,
+      confidence: m.confidence,
+    }));
+    const gaps = this.gapList("open", 20).map((g) => ({
+      id: g.id,
+      question: g.question,
+      asks: g.hits,
+      status: g.status,
+    }));
+    const beaconSessions = beaconListSessions(this.sql, 15).map((s) => ({
+      sessionId: s.sessionId,
+      harness: s.harness,
+      title: s.title,
+      eventCount: s.eventCount,
+    }));
+    return { pages, directives, memories, gaps, beaconSessions };
+  }
+
+  brainSkillsBundle(
+    meta: {
+      brainId: string;
+      brainLabel: string;
+      brainType: "personal" | "team" | "account" | "global";
+      restricted: boolean;
+      nda: boolean;
+      actorId: string;
+      actorName: string;
+    },
+    autoMine: boolean,
+    now: number,
+  ) {
+    const live = this.collectLiveSkillInputs();
+    if (autoMine && skillCount(this.sql) === 0) {
+      const drafts = mineBrainSkillDrafts(
+        {
+          ...meta,
+          ...live,
+          now,
+        },
+        new Set(),
+        { allowAutoPublish: true },
+      );
+      for (const d of drafts) skillUpsert(this.sql, d);
+    }
+
+    const rawSkills = skillList(this.sql, 50);
+    const skills = rawSkills.map((sk) => ({
+      ...sk,
+      drift: evaluateSkillDrift(sk, live.pages, live.directives, now),
+    }));
+    const runs = skillListRuns(this.sql, null, 15);
+    const published = skills.filter((s) => s.status === "published");
+    const suggested = skills.filter((s) => s.status === "suggested");
+    const drifted = published.filter((s) => s.drift.drifted);
+    return {
+      skills,
+      runs,
+      counts: {
+        published: published.length,
+        suggested: suggested.length,
+        drifted: drifted.length,
+        totalInvocations: skills.reduce((n, s) => n + s.invocations, 0),
+        weeklyHoursSaved: published.reduce(
+          (n, s) => n + (s.repetitiveSignal.weeklyHoursSaved ?? 0),
+          0,
+        ),
+      },
+    };
+  }
+
+  brainSkillGet(idOrSlug: string, now: number) {
+    const sk = skillGet(this.sql, idOrSlug);
+    if (!sk) return null;
+    const live = this.collectLiveSkillInputs();
+    const drift = evaluateSkillDrift(sk, live.pages, live.directives, now);
+    const runs = skillListRuns(this.sql, sk.id, 20);
+    return {
+      skill: sk,
+      drift,
+      runs,
+      liveDirectives: live.directives.filter((d) => d.active),
+    };
+  }
+
+  brainSkillsMine(
+    meta: {
+      brainId: string;
+      brainLabel: string;
+      brainType: "personal" | "team" | "account" | "global";
+      restricted: boolean;
+      nda: boolean;
+      actorId: string;
+      actorName: string;
+    },
+    customIdea: CustomSkillIdea | undefined,
+    now: number,
+  ) {
+    const live = this.collectLiveSkillInputs();
+    const existing = skillList(this.sql, 60);
+    const existingSlugs = new Set(existing.map((s) => s.slug));
+    const drafts = mineBrainSkillDrafts(
+      {
+        ...meta,
+        ...live,
+        now,
+      },
+      existingSlugs,
+      { allowAutoPublish: false, ...(customIdea ? { customIdea } : {}) },
+    );
+    const created: BrainSkillRecord[] = [];
+    for (const d of drafts) {
+      created.push(skillUpsert(this.sql, d));
+    }
+    const all = skillList(this.sql, 50).map((sk) => ({
+      ...sk,
+      drift: evaluateSkillDrift(sk, live.pages, live.directives, now),
+    }));
+    return { created, skills: all };
+  }
+
+  brainSkillPublish(
+    idOrSlug: string,
+    opts: {
+      approverId: string;
+      visibility: SkillVisibility;
+      version: string;
+      skillMd?: string;
+      evalChecks?: BrainSkillRecord["evalChecks"];
+      provenance?: BrainSkillRecord["provenance"];
+      soulPush: SkillSoulPushInfo;
+      now: number;
+    },
+  ) {
+    return skillPublish(this.sql, idOrSlug, opts);
+  }
+
+  brainSkillSyncDrift(
+    idOrSlug: string,
+    meta: {
+      brainId: string;
+      brainLabel: string;
+      brainType: "personal" | "team" | "account" | "global";
+      restricted: boolean;
+      nda: boolean;
+      actorId: string;
+      actorName: string;
+    },
+    approverId: string,
+    now: number,
+  ) {
+    const cur = skillGet(this.sql, idOrSlug);
+    if (!cur) return null;
+    const live = this.collectLiveSkillInputs();
+    const activeDirs = live.directives.filter((d) => d.active);
+    const citedIds = new Set(cur.provenance.wikiPages.map((p) => p.id));
+    const refreshedPages = live.pages.filter((p) => citedIds.has(p.id));
+    const pagesToUse = refreshedPages.length ? refreshedPages : live.pages.slice(0, 6);
+    const nextVersion = bumpMinorVersion(cur.version);
+    const nextHash = computeSourceRevisionHash(pagesToUse, activeDirs);
+
+    // Refresh eval checks to include any new active standing directives
+    const dirChecks = activeDirs.slice(0, 5).map((d) => ({
+      id: `chk_dir_${d.id.slice(0, 12)}`,
+      rule: `Enforce directive "${d.title}": ${d.text.slice(0, 220)}`,
+      severity: "critical" as const,
+      sourceRef: `directive:${d.id}`,
+    }));
+    const nonDirChecks = cur.evalChecks.filter((c) => !c.sourceRef.startsWith("directive:"));
+    const evalChecks = [...dirChecks, ...nonDirChecks].slice(0, 8);
+
+    const compiled = compileSkillMarkdown({
+      slug: cur.slug,
+      name: cur.name,
+      summary: cur.summary,
+      version: nextVersion,
+      departmentId: cur.departmentId,
+      departmentLabel: meta.brainLabel,
+      visibility: cur.visibility,
+      rainmakerName: cur.rainmakerName,
+      sourceRevisionHash: nextHash,
+      steps: [
+        `Verify all latest ${meta.brainLabel} Standing Directives and updated wiki revisions before executing.`,
+        `Execute "${cur.repetitiveSignal.useCaseTitle || cur.name}" with live citations and brand compliance.`,
+        "Validate every critical compliance guardrail prior to returning the final output.",
+      ],
+      brandRules: [`Synchronized to live ${meta.brainLabel} provenance hash ${nextHash}.`],
+      pages: pagesToUse,
+      directives: activeDirs,
+      memories: live.memories.slice(0, 5),
+      gaps: live.gaps.slice(0, 3),
+      evalChecks,
+    });
+
+    const nextProvenance = {
+      ...cur.provenance,
+      sourceRevisionHash: nextHash,
+      wikiPages: pagesToUse.map((p) => ({ id: p.id, title: p.title, revision: p.revision })),
+      directives: activeDirs.map((d) => ({ id: d.id, title: d.title })),
+      memoryDefenseClean: compiled.memoryDefenseClean,
+    };
+
+    return skillPublish(this.sql, cur.id, {
+      approverId,
+      visibility: cur.visibility,
+      version: nextVersion,
+      skillMd: compiled.markdown,
+      evalChecks,
+      provenance: nextProvenance,
+      soulPush: cur.soulPush ?? {
+        pushedAt: now,
+        targetPlatform: "Secondary Central MCP + SOUL Reservoir",
+        externalId: `soul_${cur.departmentId}_${cur.slug}`,
+        versionPushed: nextVersion,
+        status: "synced_local_mcp",
+        signatureAlg: "HMAC-SHA256",
+        receiptId: `rcpt_${nextHash.slice(-10)}`,
+      },
+      now,
+    });
+  }
+
+  brainSkillArchive(idOrSlug: string, now: number) {
+    return skillArchive(this.sql, idOrSlug, now);
+  }
+
+  brainSkillExecute(
+    idOrSlug: string,
+    input: {
+      runId: string;
+      task: string;
+      channel: SkillRunRecord["channel"];
+      agentClient: string;
+      peerHash: string;
+      now: number;
+    },
+  ) {
+    const sk = skillGet(this.sql, idOrSlug);
+    if (!sk) return null;
+    if (sk.status !== "published") return { notPublished: true as const };
+
+    const live = this.collectLiveSkillInputs();
+    const drift = evaluateSkillDrift(sk, live.pages, live.directives, input.now);
+    const preflight = runSkillPreflightChecks(input.task, sk.evalChecks);
+    const recalled = this.memRecall(
+      {
+        query: input.task,
+        types: ["world", "experience", "observation"],
+        limit: 5,
+        bumpRecall: true,
+      },
+      input.now,
+    );
+
+    const outcome: SkillRunRecord["outcome"] = !preflight.passed
+      ? "guardrail_flagged"
+      : drift.drifted
+        ? "drift_warning"
+        : "completed";
+
+    const recorded = skillRecordRun(this.sql, {
+      id: input.runId,
+      skillId: sk.id,
+      channel: input.channel,
+      agentClient: input.agentClient,
+      taskSummary: input.task,
+      evalPassed: preflight.passed,
+      outcome,
+      peerHash: input.peerHash,
+      now: input.now,
+    });
+
+    return {
+      skill: recorded?.skill ?? sk,
+      run: recorded?.run ?? null,
+      drift,
+      preflight,
+      directives: live.directives.filter((d) => d.active),
+      recalledMemories: recalled.hits.map((r) => ({
+        id: r.unit.id,
+        bankType: r.unit.bankType,
+        text: r.unit.text,
+        context: r.unit.context,
+        confidence: r.unit.confidence,
+        score: r.finalScore,
+      })),
+    };
   }
 
   /**

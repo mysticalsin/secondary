@@ -176,6 +176,7 @@ function buildCore(
   org: Org,
   ndaGrants: readonly string[],
   openBrains: readonly string[],
+  strictDepartmentIsolation: boolean,
 ): ViewCore {
   const sameTenant = org.tenantId === principal.tenantId;
   const roles = sameTenant ? rolesOf(principal, org) : [];
@@ -202,7 +203,9 @@ function buildCore(
     if (!entitled) return null;
     const l = levelFromGrants(grants, n, principal, nda);
     // Everyone at Mantu: a recognised person reads (content) an opened team or Global brain. Never more.
-    if (open.has(n.id) && everyoneMayOpen(scopeOf2(n)) && !underRestriction(n)) {
+    // Under strictDepartmentIsolation, department and circle brains cannot be opened company-wide.
+    const mayLiftOpen = !(strictDepartmentIsolation && DEPT_KINDS.has(n.kind));
+    if (mayLiftOpen && open.has(n.id) && everyoneMayOpen(scopeOf2(n)) && !underRestriction(n)) {
       lifted.add(n.id);
       return "content";
     }
@@ -235,7 +238,7 @@ function buildCore(
           ? (LEVEL_OF_RANK[Math.max(...kids.map((k) => RANK[k.level]))] as Level)
           : "structure";
       access = "partial";
-    } else if (n.kind === "department") {
+    } else if (n.kind === "department" && !strictDepartmentIsolation) {
       level = "structure";
       access = "locked";
     } else {
@@ -300,6 +303,7 @@ function coreView(
   org: Org,
   ndaGrants: readonly string[],
   openBrains: readonly string[],
+  strictDepartmentIsolation: boolean,
 ): ViewCore {
   const key = JSON.stringify([
     principal.id,
@@ -308,6 +312,7 @@ function coreView(
     principal.memberships,
     [...ndaGrants].sort(),
     [...openBrains].sort(),
+    strictDepartmentIsolation,
   ]);
   let byKey = CACHE.get(org);
   if (!byKey) {
@@ -317,7 +322,7 @@ function coreView(
   let core = byKey.get(key);
   if (!core) {
     if (byKey.size >= CACHE_LIMIT) byKey.clear();
-    core = buildCore(principal, org, ndaGrants, openBrains);
+    core = buildCore(principal, org, ndaGrants, openBrains, strictDepartmentIsolation);
     byKey.set(key, core);
   }
   return core;
@@ -328,7 +333,16 @@ function coreView(
  * calls with the same principal, roles, memberships and NDA grants: treat it as read-only.
  */
 export function admittedView(principal: Principal, org: Org, ctx: Ctx): AdmittedView {
-  return { ...coreView(principal, org, ctx.ndaGrants ?? [], ctx.openBrains ?? []), ctx };
+  return {
+    ...coreView(
+      principal,
+      org,
+      ctx.ndaGrants ?? [],
+      ctx.openBrains ?? [],
+      Boolean(ctx.strictDepartmentIsolation),
+    ),
+    ctx,
+  };
 }
 
 function elevatedFor(roles: readonly Role[], action: Action, node: ViewNode, ctx: Ctx): boolean {

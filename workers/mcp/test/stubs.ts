@@ -352,8 +352,69 @@ function route(method: string, path: string, query: URLSearchParams): Response {
         content: "---\nname: eu-residency-check\n---\n\n# EU Residency Check\n",
       });
     }
+    if (path === "/v1/skills/registry") {
+      return j({
+        summary: { published: 1, suggested: 1, drifted: 0, strictDepartmentIsolation: true },
+        skills: [
+          {
+            id: "skill_bid_rfp",
+            slug: "bid-rfp-sovereign-brand-engine",
+            name: "RFP Sovereign Response & Brand Engine",
+            departmentId: "c_bid",
+            status: "published",
+            version: "1.0.0",
+            impactScore: 94,
+          },
+        ],
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/skills\/[^/]+$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        brain: { id: "c_bid", label: "Bid & Pre-sales" },
+        skill: {
+          id: "skill_bid_rfp",
+          slug: "bid-rfp-sovereign-brand-engine",
+          version: "1.0.0",
+          skillMd: "---\nname: bid-rfp-sovereign-brand-engine\n---\n# RFP Engine",
+        },
+        drift: { drifted: false },
+        soulPayload: { schema: "soul.skill.v1", slug: "bid-rfp-sovereign-brand-engine" },
+      });
+    }
   }
   if (method === "POST") {
+    if (/^\/v1\/brains\/[^/]+\/skills\/[^/]+\/execute$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j({
+        ok: true,
+        brainId: "c_bid",
+        skill: { id: "skill_bid_rfp", slug: "bid-rfp-sovereign-brand-engine", invocations: 13 },
+        preflight: { passed: true, results: [] },
+        drift: { drifted: false },
+        directives: [{ id: "dir1", title: "485k EUR Floor", text: "Minimum 485k EUR floor" }],
+        recalledMemories: [],
+      });
+    }
+    if (/^\/v1\/brains\/[^/]+\/skills\/mine$/.test(path)) {
+      if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
+      return j(
+        {
+          ok: true,
+          brainId: "c_bid",
+          createdCount: 1,
+          created: [
+            {
+              id: "skill_sugg_01",
+              slug: "bid-rfp-security-annex",
+              status: "suggested",
+              visibility: "department_private",
+            },
+          ],
+        },
+        201,
+      );
+    }
     if (/^\/v1\/brains\/[^/]+\/beacon\/candidates$/.test(path)) {
       if (path.includes("denied")) return j({ reason: "not admitted" }, 404);
       return j(

@@ -70,6 +70,8 @@ export type Session = {
   rolesVersion: number;
   /** Dynamically created enterprise departments, circles, and accounts. */
   customNodes: CustomOrgNode[];
+  /** Optional tenant-level strict department isolation override (null = inherit env default). */
+  strictDepartmentIsolation: boolean | null;
 };
 
 const WINDOW_MS = 60_000;
@@ -102,6 +104,7 @@ const SNAPSHOT_TABLES = [
   "gov_notifications",
   "pilot_cohorts",
   "open_brains",
+  "tenant_settings",
   ...MCP_HUB_TABLES,
   ...ENTERPRISE_TABLES,
 ] as const;
@@ -190,6 +193,8 @@ export class TenantPolicy extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS erasure_tombstones (
           principal_id TEXT PRIMARY KEY, pseudonym TEXT NOT NULL, aliases TEXT NOT NULL,
           erased_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS tenant_settings (
+          k TEXT PRIMARY KEY, v TEXT NOT NULL);
       `);
       this.journal.init();
       this.identity.init();
@@ -469,6 +474,12 @@ export class TenantPolicy extends DurableObject<Env> {
       !input.accessLinked &&
       this.identity.subjectOfEmail(email) !== null;
 
+    const isoRow = this.sql
+      .exec("SELECT v FROM tenant_settings WHERE k = 'strict_dept_isolation'")
+      .toArray()[0];
+    const strictDepartmentIsolation =
+      isoRow?.v === "true" ? true : isoRow?.v === "false" ? false : null;
+
     return {
       limited: count > input.limit,
       retryAfter: Math.max(1, Math.ceil(((window + 1) * WINDOW_MS - input.now) / 1000)),
@@ -485,7 +496,32 @@ export class TenantPolicy extends DurableObject<Env> {
       active: !hijack && this.identity.isEmailActive(email, input.managed === true),
       rolesVersion: this.govStore.rolesVersion(),
       customNodes: this.enterprise.listOrgNodes(),
+      strictDepartmentIsolation,
     };
+  }
+
+  // ---- tenant settings (strict department isolation, Soul platform webhook) ----
+
+  getTenantSetting(key: string): string | null {
+    const row = this.sql.exec("SELECT v FROM tenant_settings WHERE k = ?", key).toArray()[0];
+    return typeof row?.v === "string" ? row.v : null;
+  }
+
+  setTenantSetting(key: string, value: string | null): void {
+    if (value === null) {
+      this.sql.exec("DELETE FROM tenant_settings WHERE k = ?", key);
+    } else {
+      this.sql.exec(
+        "INSERT INTO tenant_settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        key,
+        value,
+      );
+    }
+    this.bump();
+  }
+
+  setStrictDepartmentIsolation(enabled: boolean): void {
+    this.setTenantSetting("strict_dept_isolation", enabled ? "true" : "false");
   }
 
   // ---- agent connections (docs/API-CONTRACT.md "Agent connections") ----

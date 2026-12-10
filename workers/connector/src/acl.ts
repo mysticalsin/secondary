@@ -39,6 +39,8 @@ export function parseMaxAge(raw: string | undefined): number {
 
 interface Identity {
   user?: { email?: string; userPrincipalName?: string };
+  group?: { id?: string; email?: string; displayName?: string };
+  siteGroup?: { id?: string; displayName?: string };
 }
 interface Permission {
   roles?: string[];
@@ -51,15 +53,34 @@ interface PermissionPage {
   "@odata.nextLink"?: string;
 }
 
-/** True when a permission entry names this user directly and carries at least one role. */
-export function grantsUser(p: Permission, email: string): boolean {
+/**
+ * True when a permission entry confirms access for this user directly (email/UPN/invitation)
+ * OR via one of the user's verified Entra/M365 security group IDs (`groupIds`).
+ * Sharing links and unresolved group grants (when `groupIds` is omitted/empty) NEVER confirm.
+ */
+export function grantsUser(p: Permission, email: string, groupIds?: readonly string[]): boolean {
   if (!p.roles?.length) return false;
   const want = email.trim().toLowerCase();
   const names = (i?: Identity) =>
     [i?.user?.email, i?.user?.userPrincipalName].filter((x): x is string => typeof x === "string");
   const all = [...names(p.grantedToV2), ...(p.grantedToIdentitiesV2 ?? []).flatMap(names)];
   if (p.invitation?.email) all.push(p.invitation.email);
-  return all.some((n) => n.trim().toLowerCase() === want);
+  if (all.some((n) => n.trim().toLowerCase() === want)) return true;
+
+  if (groupIds?.length) {
+    const allowedGroups = new Set(groupIds.map((g) => g.trim().toLowerCase()).filter(Boolean));
+    const groupRefs = (i?: Identity) =>
+      [i?.group?.id, i?.group?.email, i?.siteGroup?.id].filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0,
+      );
+    const permGroups = [
+      ...groupRefs(p.grantedToV2),
+      ...(p.grantedToIdentitiesV2 ?? []).flatMap(groupRefs),
+    ];
+    if (permGroups.some((g) => allowedGroups.has(g.trim().toLowerCase()))) return true;
+  }
+
+  return false;
 }
 
 async function fetchPermissions(graph: GraphLike, drive: string, item: string) {
@@ -76,12 +97,18 @@ async function fetchPermissions(graph: GraphLike, drive: string, item: string) {
 
 export async function checkAccess(
   deps: AclDeps,
-  user: { email: string },
+  user: { email: string; groupIds?: readonly string[] },
   itemIds: string[],
 ): Promise<Record<string, AclResult>> {
   const out: Record<string, AclResult> = {};
   const deny: AclResult = { allowed: false, reason: NOT_CONFIRMED };
-  const key = deps.userKeySecret ? await userKey(deps.userKeySecret, user.email) : null;
+  const normGroups = user.groupIds?.length
+    ? [...new Set(user.groupIds.map((g) => g.trim().toLowerCase()).filter(Boolean))].sort()
+    : [];
+  const principalCacheId = normGroups.length
+    ? `${user.email.trim().toLowerCase()}|g:${normGroups.join(",")}`
+    : user.email;
+  const key = deps.userKeySecret ? await userKey(deps.userKeySecret, principalCacheId) : null;
   const maxAgeMs = deps.maxAgeSeconds * 1000;
   for (const itemId of itemIds.slice(0, 50)) {
     out[itemId] = deny;
@@ -104,7 +131,7 @@ export async function checkAccess(
     }
     try {
       const perms = await fetchPermissions(deps.graph, src.driveId, rec.driveItemId);
-      const allowed = perms.some((p) => grantsUser(p, user.email));
+      const allowed = perms.some((p) => grantsUser(p, user.email, normGroups));
       await deps.store.putAcl(itemId, key, { allowed, checkedAt: now });
       await markState(deps, itemId, "current", now);
       out[itemId] = allowed ? { allowed: true } : deny;

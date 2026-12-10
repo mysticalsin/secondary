@@ -459,3 +459,30 @@ describe("describe", () => {
     expect(describeRole(PERSONAS.auditor, org).see).toContain("Metadata only: all departments");
   });
 });
+
+describe("strictDepartmentIsolation", () => {
+  it("hides non-member departments completely (zero locked shells) for department members", () => {
+    const strictCtx = { ...ctx(), strictDepartmentIsolation: true };
+    const v = admittedView(PERSONAS.head_bid, org, strictCtx);
+    const map = toMapView(v, "departments");
+    expect(map.hubs.some((h) => h.access === "locked")).toBe(false);
+    // head_bid belongs to Bid & Pre-sales (under d_amaris) and must NOT see HR, Finance, IT, or Legal
+    const hubIds = new Set(map.hubs.map((h) => h.id));
+    expect(hubIds.has("d_amaris")).toBe(true);
+    expect(hubIds.has("d_hr")).toBe(false);
+    expect(hubIds.has("d_af")).toBe(false);
+    expect(hubIds.has("d_it")).toBe(false);
+  });
+
+  it("blocks openBrains (everyone = reader) on department/circle nodes while still permitting Company Global", () => {
+    const strictCtx = {
+      ...ctx(),
+      openBrains: ["c_eng", "d_hr", "core"],
+      strictDepartmentIsolation: true,
+    };
+    const v = admittedView(PERSONAS.head_bid, org, strictCtx);
+    expect(v.nodes.has("c_eng")).toBe(false);
+    expect(v.nodes.has("d_hr")).toBe(false);
+    expect(v.nodes.get("core")?.level).toBe("content");
+  });
+});

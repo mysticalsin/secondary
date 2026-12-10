@@ -66,6 +66,12 @@ export interface Ctx {
   openBrains?: string[];
   /** Epoch ms. Elevation is active while now < elevatedUntil (and within the role's hours). */
   elevatedUntil?: number;
+  /**
+   * When true, department and circle brains are strictly isolated to their explicit members:
+   * non-member departments are omitted entirely (no locked directory shells) and `openBrains`
+   * ("everyone = reader") is ignored on department and circle nodes.
+   */
+  strictDepartmentIsolation?: boolean;
   /** Epoch ms. The engine never reads a clock. */
   now: number;
 }

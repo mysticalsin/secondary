@@ -521,6 +521,10 @@ export function Home() {
                 >
                   <Plus size={14} aria-hidden /> {t("ent.home.capture.btn")}
                 </button>
+                <Link to="/skills" className="btn soft sm" data-testid="home-skills-btn">
+                  <Sparkles size={14} aria-hidden />{" "}
+                  {lang === "fr" ? "Skills & MCP" : "Skills & MCP"}
+                </Link>
                 <button
                   type="button"
                   className="btn ghost sm"

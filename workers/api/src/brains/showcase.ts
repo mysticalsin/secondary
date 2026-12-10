@@ -469,12 +469,15 @@ export function showcaseRoutes(_deps: AppDeps): Hono<AppEnv> {
         };
 
         const rawWorkflows = DEPT_FEATURED_WORKFLOWS[dn.id] ?? [];
-        // Only show workflow links pointing to routes the caller can open
-        const featuredUseCases = rawWorkflows.filter((w) => {
-          const m = /^\/brains\/([^/?]+)/.exec(w.href);
-          if (!m) return true;
-          return byId.has(m[1] as string);
-        });
+        // Never leak workflow routes (including /excom or /graph?scope=...) on locked departments.
+        const featuredUseCases =
+          openEntries.length === 0
+            ? []
+            : rawWorkflows.filter((w) => {
+                const m = /^\/brains\/([^/?]+)/.exec(w.href);
+                if (!m) return true;
+                return byId.has(m[1] as string);
+              });
 
         return {
           id: dn.id,
@@ -491,6 +494,11 @@ export function showcaseRoutes(_deps: AppDeps): Hono<AppEnv> {
         };
       });
 
+      const strictIsolation = Boolean(s.ctx.strictDepartmentIsolation);
+      const visibleDepartments = strictIsolation
+        ? departments.filter((d) => d.totals.openBrains > 0)
+        : departments;
+
       const accounts = enrichedList
         .filter((b) => b.type === "account")
         .sort((a, z) => z.memories - a.memories || a.name.localeCompare(z.name));
@@ -502,18 +510,23 @@ export function showcaseRoutes(_deps: AppDeps): Hono<AppEnv> {
       const globalBrain = byId.get("core") ?? null;
       const personalBrain = byId.get("me") ?? null;
 
-      const allGovernances = [...govById.values()].sort((a, z) => z.total - a.total);
+      const admittedGovIds = new Set(
+        visibleDepartments.map((d) => d.governanceId).filter((id): id is string => Boolean(id)),
+      );
+      const allGovernances = [...govById.values()]
+        .filter((g) => !strictIsolation || admittedGovIds.has(g.id))
+        .sort((a, z) => z.total - a.total);
       const totalUseCases = allGovernances.reduce((n, g) => n + g.total, 0);
       const deployedUseCases = allGovernances.reduce((n, g) => n + (g.stages.Deployed ?? 0), 0);
       const pilotingUseCases = allGovernances.reduce((n, g) => n + (g.stages.Piloting ?? 0), 0);
 
       const nonPersonal = enrichedList.filter((b) => b.id !== "me");
       const summary = {
-        departments: departments.length,
-        businessLines: departments.filter((d) => d.group === "bl").length,
-        corporateFunctions: departments.filter((d) => d.group === "cf").length,
+        departments: visibleDepartments.length,
+        businessLines: visibleDepartments.filter((d) => d.group === "bl").length,
+        corporateFunctions: visibleDepartments.filter((d) => d.group === "cf").length,
         openBrains: enrichedList.length,
-        lockedBrains: lockedById.size,
+        lockedBrains: strictIsolation ? 0 : lockedById.size,
         accounts: accounts.length,
         totalUseCases,
         deployedUseCases,
@@ -534,6 +547,7 @@ export function showcaseRoutes(_deps: AppDeps): Hono<AppEnv> {
         sourceAclFiltering: true,
         twoPersonReview: true,
         ndaIsolation: "zero_trace",
+        strictDepartmentIsolation: strictIsolation,
         roles: s.principal.roleIds,
         environment: c.env.ENVIRONMENT,
       };
@@ -544,7 +558,7 @@ export function showcaseRoutes(_deps: AppDeps): Hono<AppEnv> {
         securityPosture,
         globalBrain,
         personalBrain,
-        departments,
+        departments: visibleDepartments,
         accounts,
         lockedAccounts,
         governances: allGovernances,

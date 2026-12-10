@@ -48,6 +48,10 @@ export const TOOL_NAMES = [
   "beacon_sessions",
   "beacon_distill_candidate",
   "beacon_promote_skill",
+  "skills_registry",
+  "skills_get",
+  "skills_execute",
+  "skills_suggest",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -86,6 +90,10 @@ export const TOOL_SCOPES: Record<ToolName, readonly [Scope, ...Scope[]]> = {
   beacon_sessions: ["secondary.read"],
   beacon_distill_candidate: ["secondary.read", "secondary.contribute"],
   beacon_promote_skill: ["secondary.read"],
+  skills_registry: ["secondary.read"],
+  skills_get: ["secondary.read"],
+  skills_execute: ["secondary.read"],
+  skills_suggest: ["secondary.read", "secondary.contribute"],
 };
 
 const MAX_TEXT = 60_000;
@@ -969,6 +977,145 @@ export function buildServer({ env, caller }: ServerDeps): McpServer {
     ({ brain, memoryId }) =>
       run("beacon_promote_skill", [brain, memoryId], async (api) =>
         fromApi(await api.get(`/v1/brains/${q(brain)}/beacon/skills/${q(memoryId)}`), () => 1),
+      ),
+  );
+
+  server.registerTool(
+    "skills_registry",
+    {
+      title: "List centralized enterprise skills for my departments",
+      description:
+        "List centralized, versioned skills mined from repetitive department use cases (RFP, engineering, finance, delivery, brand, compliance) strictly filtered to the caller's admitted departments and company-approved global skills. Includes impact scores, Rainmaker owners, invocation counts, and live policy drift status.",
+      inputSchema: z.object({
+        status: z
+          .enum(["all", "published", "suggested", "drifted"])
+          .optional()
+          .describe("Filter by publication or drift status (default: all)"),
+        department: wikiWs
+          .optional()
+          .describe("Optional admitted department or brain id to narrow results"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("skills_registry"),
+    },
+    ({ status, department }) =>
+      run("skills_registry", department ? [department] : [], async (api) => {
+        const qs = new URLSearchParams();
+        if (status) qs.set("status", status);
+        if (department) qs.set("department", department);
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        return fromApi(await api.get(`/v1/skills/registry${suffix}`), len("skills"));
+      }),
+  );
+
+  server.registerTool(
+    "skills_get",
+    {
+      title: "Fetch a centralized enterprise skill package (SKILL.md + eval checks)",
+      description:
+        "Fetch the complete SKILL.md playbook, mandatory standing directives, compliance evalChecks, live provenance drift status, and soul.skill.v1 manifest for an authorized department skill. Fails closed (404) outside the caller's admitted departments.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Admitted department or brain id (e.g. c_bid, c_eng, core)"),
+        skillId: z
+          .string()
+          .regex(/^[A-Za-z0-9_.:-]{2,96}$/)
+          .describe("Skill id (skill_...) or slug (e.g. bid-rfp-sovereign-brand-engine)"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("skills_get"),
+    },
+    ({ brain, skillId }) =>
+      run("skills_get", [brain, skillId], async (api) =>
+        fromApi(await api.get(`/v1/brains/${q(brain)}/skills/${q(skillId)}`), () => 1),
+      ),
+  );
+
+  server.registerTool(
+    "skills_execute",
+    {
+      title: "Execute an authorized enterprise skill with live department guardrails",
+      description:
+        "Invoke a human-approved published skill on a concrete task (for example drafting a sovereign RFP response or reviewing cloud architecture). Returns the live SKILL.md playbook, active standing directives, preflight compliance check warnings, freshly recalled department Living Memory evidence, and any policy drift warning, while recording an anonymized impact receipt.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Admitted department or brain id (e.g. c_bid, c_eng, core)"),
+        skillId: z
+          .string()
+          .regex(/^[A-Za-z0-9_.:-]{2,96}$/)
+          .describe("Published skill id or slug"),
+        task: z
+          .string()
+          .trim()
+          .min(6)
+          .max(1500)
+          .describe("The concrete user task or deliverable to ground with this skill"),
+        agentClient: z
+          .string()
+          .trim()
+          .max(64)
+          .optional()
+          .describe("Optional calling LLM/agent client name (e.g. claude-code, cursor, copilot)"),
+      }),
+      annotations: read,
+      scopeChallenge: challenge("skills_execute"),
+    },
+    ({ brain, skillId, task, agentClient }) =>
+      run("skills_execute", [brain, skillId], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/skills/${q(skillId)}/execute`, {
+            task,
+            ...(agentClient ? { agentClient } : {}),
+          }),
+          () => 1,
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "skills_suggest",
+    {
+      title: "Mine or propose a repetitive use-case skill suggestion (review-gated)",
+      description:
+        "Scan an admitted department brain's accumulated knowledge for repetitive high-impact workflows, or propose a new skill candidate from a repeated use case. Enters the human steward review queue as a suggestion and never auto-publishes.",
+      inputSchema: z.object({
+        brain: wikiWs.describe("Admitted department or brain id"),
+        useCaseTitle: z
+          .string()
+          .trim()
+          .min(4)
+          .max(140)
+          .optional()
+          .describe("Optional repetitive workflow title; omit to auto-mine the brain"),
+        summary: z.string().trim().max(320).optional(),
+        category: z
+          .enum([
+            "rfp_bid",
+            "engineering",
+            "legal_compliance",
+            "finance_ops",
+            "delivery",
+            "sales",
+            "hr_people",
+            "brand_marketing",
+            "security",
+            "workflow",
+          ])
+          .optional(),
+        instructions: z.string().trim().max(4000).optional(),
+      }),
+      annotations: draft,
+      scopeChallenge: challenge("skills_suggest"),
+    },
+    ({ brain, useCaseTitle, summary, category, instructions }) =>
+      run("skills_suggest", [brain], async (api) =>
+        fromApi(
+          await api.post(`/v1/brains/${q(brain)}/skills/mine`, {
+            ...(useCaseTitle ? { useCaseTitle } : {}),
+            ...(summary ? { summary } : {}),
+            ...(category ? { category } : {}),
+            ...(instructions ? { instructions } : {}),
+          }),
+          len("created"),
+        ),
       ),
   );
 

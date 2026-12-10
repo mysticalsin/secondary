@@ -16,6 +16,7 @@ import {
   Radar,
   Scale,
   Settings,
+  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useMatch } from "react-router-dom";
@@ -30,7 +31,7 @@ import { useApi } from "../useApi";
 import { ux2 } from "../uxv2/api";
 import { v3 } from "../views/brains/api";
 import type { NavBrain, NavItem } from "../views/brains/types";
-import { beaconApi, changesApi, federatedGraphApi, showcaseApi } from "../views/mcp/api";
+import { beaconApi, changesApi, federatedGraphApi, showcaseApi, skillsApi } from "../views/mcp/api";
 import { QUESTIONS_CHANGED } from "../views/waiting/events";
 import { wikiApi } from "../views/wiki/api";
 
@@ -297,6 +298,9 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
   const prefetchBeacon = () => {
     swrPrefetch(`${epoch}:beacon:overview`, () => beaconApi.overview());
   };
+  const prefetchSkills = () => {
+    swrPrefetch(`${epoch}:skills:registry`, () => skillsApi.registry());
+  };
   void me;
   return (
     <aside className="side" aria-label={t("shell.main")}>
@@ -357,6 +361,19 @@ export function Sidebar({ onClose, onToggle }: { onClose: () => void; onToggle: 
               <FileDiff size={16} aria-hidden />
               <span className="lbl">
                 {lang === "fr" ? "Changements & Diffs .md" : "Changes & MD Diffs"}
+              </span>
+            </NavLink>
+          </li>
+          <li>
+            <NavLink
+              to="/skills"
+              className="nrow"
+              onMouseEnter={prefetchSkills}
+              onFocus={prefetchSkills}
+            >
+              <Sparkles size={16} aria-hidden />
+              <span className="lbl">
+                {lang === "fr" ? "Plateforme Skills & MCP" : "Skills Platform & MCP"}
               </span>
             </NavLink>
           </li>

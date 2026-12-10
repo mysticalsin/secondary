@@ -48,6 +48,10 @@ const CONTRACT_TOOLS = [
   "beacon_sessions",
   "beacon_distill_candidate",
   "beacon_promote_skill",
+  "skills_registry",
+  "skills_get",
+  "skills_execute",
+  "skills_suggest",
 ];
 
 beforeEach(async () => {
@@ -98,6 +102,9 @@ describe("tool list", () => {
       "excom_stress_test",
       "beacon_sessions",
       "beacon_promote_skill",
+      "skills_registry",
+      "skills_get",
+      "skills_execute",
     ]) {
       expect(by[n]?.readOnlyHint, n).toBe(true);
     }
@@ -107,6 +114,7 @@ describe("tool list", () => {
       "memory_retain",
       "memory_consolidate",
       "beacon_distill_candidate",
+      "skills_suggest",
     ]) {
       expect(by[n]).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     }
@@ -541,5 +549,46 @@ describe("Hybrid Hindsight Memory OAuth MCP tools", () => {
     });
     expect(cand.json?.result.isError).toBeUndefined();
     expect(JSON.parse(textOf(cand)).candidate.status).toBe("pending");
+  });
+
+  it("routes Centralized Skills Platform tools under secondary.read and gates skills_suggest under secondary.contribute", async () => {
+    const readOnly = await getToken({ scope: "secondary.read" });
+    const readTok = readOnly.token as string;
+
+    const reg = await callTool(readTok, "skills_registry", { status: "published" });
+    expect(reg.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(reg)).skills).toHaveLength(1);
+
+    const got = await callTool(readTok, "skills_get", {
+      brain: "c_bid",
+      skillId: "bid-rfp-sovereign-brand-engine",
+    });
+    expect(got.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(got)).soulPayload.schema).toBe("soul.skill.v1");
+
+    const exec = await callTool(readTok, "skills_execute", {
+      brain: "c_bid",
+      skillId: "bid-rfp-sovereign-brand-engine",
+      task: "Draft sovereign DORA RFP response for a Tier-1 bank",
+      agentClient: "claude-enterprise-mcp",
+    });
+    expect(exec.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(exec)).skill.invocations).toBe(13);
+
+    // skills_suggest requires secondary.contribute
+    const denied = await callTool(readTok, "skills_suggest", {
+      brain: "c_bid",
+      useCaseTitle: "RFP Security Annex Responder",
+    });
+    expect(denied.res.status).toBe(403);
+    expect(denied.res.headers.get("www-authenticate") ?? "").toContain("secondary.contribute");
+
+    const contrib = await getToken({ scope: "secondary.read secondary.contribute" });
+    const sugg = await callTool(contrib.token as string, "skills_suggest", {
+      brain: "c_bid",
+      useCaseTitle: "RFP Security Annex Responder",
+    });
+    expect(sugg.json?.result.isError).toBeUndefined();
+    expect(JSON.parse(textOf(sugg)).created[0].status).toBe("suggested");
   });
 });

@@ -11,6 +11,9 @@ const McpHub = lazy(() => import("./views/mcp/McpHub").then((m) => ({ default: m
 const BeaconHub = lazy(() =>
   import("./views/beacon/BeaconHub").then((m) => ({ default: m.BeaconHub })),
 );
+const SkillsHub = lazy(() =>
+  import("./views/skills/SkillsHub").then((m) => ({ default: m.SkillsHub })),
+);
 const ExcomRoom = lazy(() =>
   import("./views/excom/ExcomRoom").then((m) => ({ default: m.ExcomRoom })),
 );
@@ -82,6 +85,7 @@ export function App() {
           <Route path="excom" element={<ExcomRoom />} />
           <Route path="graph" element={<GraphExplorer />} />
           <Route path="changes" element={<ChangesPage />} />
+          <Route path="skills" element={<SkillsHub />} />
           <Route path="beacon" element={<BeaconHub />} />
           <Route path="connectors" element={<McpHub />} />
           <Route path="waiting" element={<Waiting />} />

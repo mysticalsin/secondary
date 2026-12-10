@@ -63,7 +63,9 @@
     "RESTORE_ENABLED": "yes",
     // Public origin of workers/mcp (the same value as its MCP_PUBLIC_URL). GET /v1/agents/config returns
     // <origin>/mcp and Settings > Agents prints it in every connect command. Empty: the page guesses.
-    "MCP_PUBLIC_URL": "https://secondary-mcp-dev.tony-walteur.workers.dev"
+    "MCP_PUBLIC_URL": "https://secondary-mcp-dev.tony-walteur.workers.dev",
+    // Enforce strict department-only isolation by default: non-member departments are omitted entirely.
+    "STRICT_DEPARTMENT_ISOLATION": "true"
   },
   // Environments. Wrangler does not inherit bindings or vars into an env, so each block is complete:
   // its own Durable Objects, EU buckets and audit worker. Dev-only features (personas, localhost

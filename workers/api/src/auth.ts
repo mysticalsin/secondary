@@ -193,6 +193,17 @@ const INTERNAL_ROUTES: readonly { method: string; path: RegExp; scope: string }[
     path: /^\/v1\/brains\/[^/]+\/beacon\/sessions\/[^/]+\/distill$/,
     scope: "secondary.contribute",
   },
+  // Centralized Enterprise Skills Platform (read, execute, and review-gated mine/suggest only;
+  // publish/sync-drift/archive and isolation admin toggles are strictly interactive-human-only)
+  { method: "GET", path: /^\/v1\/skills\/registry$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/skills$/, scope: READ },
+  { method: "GET", path: /^\/v1\/brains\/[^/]+\/skills\/[^/]+$/, scope: READ },
+  { method: "POST", path: /^\/v1\/brains\/[^/]+\/skills\/[^/]+\/execute$/, scope: READ },
+  {
+    method: "POST",
+    path: /^\/v1\/brains\/[^/]+\/skills\/mine$/,
+    scope: "secondary.contribute",
+  },
 ];
 
 /** MCP gets this short list and nothing else: never /v1/actions or /v1/admin/*. */
@@ -452,9 +463,13 @@ export const authenticate =
       c.header("Retry-After", String(s.retryAfter));
       return c.json({ error: "rate_limited" }, 429);
     }
+    const strictDept =
+      s.strictDepartmentIsolation !== null
+        ? s.strictDepartmentIsolation
+        : (c.env.STRICT_DEPARTMENT_ISOLATION ?? "").toLowerCase() === "true";
     const session: Session = {
       principal: { ...s.principal, tenantId },
-      ctx: makeCtx(now, s.ndaGrants, s.elevatedUntil, s.openBrains),
+      ctx: makeCtx(now, s.ndaGrants, s.elevatedUntil, s.openBrains, strictDept),
       persona,
       tenantId,
       config: s.config,

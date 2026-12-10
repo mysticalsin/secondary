@@ -1301,3 +1301,294 @@ export const beaconApi = {
       `/v1/brains/${encodeURIComponent(brainId)}/beacon/skills/${encodeURIComponent(memoryId)}`,
     ),
 };
+
+// ---- Centralized Enterprise Skills Platform & SOUL Bridge ----
+
+export type SkillStatus = "suggested" | "published" | "archived";
+export type SkillVisibility = "personal_only" | "department_private" | "company_approved";
+export type SkillCategory =
+  | "rfp_bid"
+  | "engineering"
+  | "legal_compliance"
+  | "finance_ops"
+  | "delivery"
+  | "sales"
+  | "hr_people"
+  | "brand_marketing"
+  | "security"
+  | "workflow";
+
+export interface SkillEvalCheckView {
+  id: string;
+  rule: string;
+  severity: "critical" | "high" | "medium";
+  sourceRef: string;
+  patternHint?: string;
+}
+
+export interface SkillDriftView {
+  drifted: boolean;
+  detectedAt: number | null;
+  changedPages: { id: string; title: string; fromRev: number; toRev: number }[];
+  addedDirectives: { id: string; title: string }[];
+  summary: string | null;
+}
+
+export interface SkillSoulPushView {
+  pushedAt: number;
+  targetPlatform: string;
+  externalId: string | null;
+  versionPushed: string;
+  status: "synced_remote" | "synced_local_mcp" | "failed";
+  signatureAlg: string;
+  receiptId: string;
+  lastError?: string | null;
+}
+
+export interface SkillRecordView {
+  id: string;
+  slug: string;
+  name: string;
+  summary: string;
+  departmentId: string;
+  departmentLabel: string;
+  category: SkillCategory;
+  status: SkillStatus;
+  visibility: SkillVisibility;
+  version: string;
+  impactScore: number;
+  repetitiveSignal: {
+    useCaseTitle: string;
+    occurrences: number;
+    weeklyHoursSaved: number;
+    pagesCount: number;
+    directivesCount: number;
+    memoriesCount: number;
+    gapsCount: number;
+    beaconCount: number;
+    sourceApps: string[];
+    evidenceSummary: string;
+  };
+  rainmakerId: string;
+  rainmakerName: string;
+  skillMd: string;
+  evalChecks: SkillEvalCheckView[];
+  provenance: {
+    sourceBrainId: string;
+    sourceRevisionHash: string;
+    wikiPages: { id: string; title: string; revision: number }[];
+    directives: { id: string; title: string }[];
+    memoryIds: string[];
+    beaconIds: string[];
+    memoryDefenseClean: boolean;
+    ndaExcluded: boolean;
+  };
+  soulPush: SkillSoulPushView | null;
+  invocations: number;
+  distinctPeers: number;
+  lastInvokedAt: number | null;
+  approvedBy: string | null;
+  approvedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  drift: SkillDriftView;
+  canDecide: boolean;
+  canContribute: boolean;
+  brainType: string;
+  ndaLocked: boolean;
+}
+
+export interface SkillRunView {
+  id: string;
+  skillId: string;
+  skillSlug: string;
+  skillName: string;
+  departmentId?: string;
+  departmentLabel?: string;
+  channel: "mcp" | "web" | "api" | "soul_platform";
+  agentClient: string;
+  taskSummary: string;
+  evalPassed: boolean;
+  outcome: "completed" | "drift_warning" | "guardrail_flagged";
+  createdAt: number;
+}
+
+export interface SkillsRegistryResponse {
+  generatedAt: string;
+  summary: {
+    published: number;
+    suggested: number;
+    drifted: number;
+    totalSkills: number;
+    totalInvocations: number;
+    weeklyHoursSaved: number;
+    admittedDepartments: number;
+    strictDepartmentIsolation: boolean;
+  };
+  departments: {
+    id: string;
+    label: string;
+    type: string;
+    restricted: boolean;
+    nda: boolean;
+    canContribute: boolean;
+    canDecide: boolean;
+    publishedCount: number;
+    suggestedCount: number;
+    driftedCount: number;
+  }[];
+  skills: SkillRecordView[];
+  recentRuns: SkillRunView[];
+  platform: {
+    mcpEndpoint: string;
+    mcpTools: string[];
+    soulPlatformUrl: string | null;
+    soulBridgeMode: "hybrid_remote_and_mcp" | "central_mcp_ready";
+    strictDepartmentIsolation: boolean;
+    canAdminConfig: boolean;
+    enterpriseIntegrations: {
+      soulEnterpriseGraphApps: number;
+      m365GroupAclSupported: boolean;
+      googleWorkspaceConnectorReady: boolean;
+      euSovereignDo: boolean;
+      antiSurveillanceEnforced: boolean;
+    };
+  };
+}
+
+export interface SkillDetailResponse {
+  brain: {
+    id: string;
+    label: string;
+    type: string;
+    canDecide: boolean;
+    ndaLocked: boolean;
+  };
+  skill: SkillRecordView;
+  drift: SkillDriftView;
+  runs: SkillRunView[];
+  liveDirectives: { id: string; title: string; text: string; active: boolean }[];
+  soulPayload: Record<string, unknown>;
+}
+
+export interface SkillExecuteResponse {
+  ok: true;
+  brainId: string;
+  departmentLabel: string;
+  skill: SkillRecordView;
+  run: SkillRunView | null;
+  drift: SkillDriftView;
+  preflight: {
+    passed: boolean;
+    results: {
+      id: string;
+      rule: string;
+      severity: string;
+      status: "pass" | "warning";
+      note: string;
+    }[];
+  };
+  directives: { id: string; title: string; text: string; active: boolean }[];
+  recalledMemories: {
+    id: string;
+    bankType: string;
+    text: string;
+    context: string;
+    confidence: number;
+    score: number;
+  }[];
+}
+
+export const skillsApi = {
+  registry: (opts?: { status?: string; department?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.status && opts.status !== "all") qs.set("status", opts.status);
+    if (opts?.department && opts.department !== "all") qs.set("department", opts.department);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<SkillsRegistryResponse>(`/v1/skills/registry${suffix}`);
+  },
+  detail: (brainId: string, skillId: string) =>
+    req<SkillDetailResponse>(
+      `/v1/brains/${encodeURIComponent(brainId)}/skills/${encodeURIComponent(skillId)}`,
+    ),
+  mine: (
+    brainId: string,
+    body?: {
+      useCaseTitle?: string;
+      summary?: string;
+      category?: SkillCategory;
+      instructions?: string;
+      sourceApps?: string[];
+    },
+  ) =>
+    req<{ ok: true; brainId: string; createdCount: number; created: SkillRecordView[] }>(
+      `/v1/brains/${encodeURIComponent(brainId)}/skills/mine`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+    ),
+  publish: (
+    brainId: string,
+    skillId: string,
+    body?: { visibility?: SkillVisibility; skillMd?: string },
+  ) =>
+    req<{
+      ok: true;
+      skill: SkillRecordView;
+      soulPush: SkillSoulPushView;
+      soulPayload: Record<string, unknown>;
+    }>(`/v1/brains/${encodeURIComponent(brainId)}/skills/${encodeURIComponent(skillId)}/publish`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  syncDrift: (brainId: string, skillId: string) =>
+    req<{
+      ok: true;
+      skill: SkillRecordView;
+      soulPush: SkillSoulPushView;
+      soulPayload: Record<string, unknown>;
+    }>(
+      `/v1/brains/${encodeURIComponent(brainId)}/skills/${encodeURIComponent(skillId)}/sync-drift`,
+      { method: "POST", body: "{}" },
+    ),
+  archive: (brainId: string, skillId: string) =>
+    req<{ ok: true; id: string; status: string }>(
+      `/v1/brains/${encodeURIComponent(brainId)}/skills/${encodeURIComponent(skillId)}/archive`,
+      { method: "POST", body: "{}" },
+    ),
+  execute: (brainId: string, skillId: string, body: { task: string; agentClient?: string }) =>
+    req<SkillExecuteResponse>(
+      `/v1/brains/${encodeURIComponent(brainId)}/skills/${encodeURIComponent(skillId)}/execute`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  soulIngest: (
+    brainId: string,
+    body: {
+      sourceApp: string;
+      title: string;
+      content: string;
+      bankType?: "world" | "experience";
+      relationships?: string[];
+      sourceAclGroups?: string[];
+      autoMine?: boolean;
+    },
+  ) =>
+    req<{
+      ok: true;
+      brainId: string;
+      sourceApp: string;
+      memoryUnitId: string;
+      redactedTypes: string[];
+      suggestedSkill: SkillRecordView | null;
+    }>(`/v1/brains/${encodeURIComponent(brainId)}/soul/ingest`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateConfig: (body: { strictDepartmentIsolation?: boolean; soulPlatformUrl?: string | null }) =>
+    req<{
+      ok: true;
+      strictDepartmentIsolation: boolean;
+      soulPlatformUrl: string | null;
+    }>("/v1/admin/skills/config", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+};

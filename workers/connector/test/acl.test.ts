@@ -240,4 +240,27 @@ describe("M-03: the per-user cache key is keyed and can be forgotten", () => {
     });
     expect(g.log.length).toBe(before);
   });
+
+  it("confirms Entra/M365 security group grants when verified groupIds are provided and invalidates cache if group membership changes", async () => {
+    const { g, deps, itemId } = await setup();
+    g.on(permUrl("A"), {
+      value: [
+        { roles: ["read"], grantedToV2: { group: { displayName: "Bid team", id: "grp-bid-01" } } },
+        { roles: ["read"], link: { scope: "organization", type: "view" } },
+      ],
+    });
+    // Without verified groupIds, group grant still fails closed
+    expect((await checkAccess(deps(), { email: ALICE }, [itemId]))[itemId]).toEqual({
+      allowed: false,
+      reason: NOT_CONFIRMED,
+    });
+    // With verified Entra groupId matching the SharePoint permission, access confirms
+    expect(
+      (await checkAccess(deps(), { email: ALICE, groupIds: ["grp-bid-01"] }, [itemId]))[itemId],
+    ).toEqual({ allowed: true });
+    // After user leaves the group (different groupIds -> distinct cache key), access immediately fails closed
+    expect(
+      (await checkAccess(deps(), { email: ALICE, groupIds: ["grp-other-99"] }, [itemId]))[itemId],
+    ).toEqual({ allowed: false, reason: NOT_CONFIRMED });
+  });
 });

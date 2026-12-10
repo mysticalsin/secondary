@@ -217,11 +217,13 @@ export const makeCtx = (
   ndaGrants: string[],
   elevatedUntil: number | null,
   openBrains: string[] = [],
+  strictDepartmentIsolation = false,
 ): Ctx => ({
   now,
   ...(ndaGrants.length ? { ndaGrants } : {}),
   ...(openBrains.length ? { openBrains } : {}),
   ...(elevatedUntil !== null ? { elevatedUntil } : {}),
+  ...(strictDepartmentIsolation ? { strictDepartmentIsolation: true } : {}),
 });
 
 export { TENANT_ID };

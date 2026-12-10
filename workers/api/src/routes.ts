@@ -44,6 +44,7 @@ import { candidateId, parseCandidateId, personalScope, scopeOfNode } from "./sco
 import { limitBody, mutationGuard, safeEqual } from "./security.ts";
 import { seedTenant } from "./seed.ts";
 import { detectSensitivity, type SensitivityFlag } from "./sensitivity.ts";
+import { skillsRoutes } from "./skills/routes.ts";
 import { tenantStub, workspaceStub } from "./stubs.ts";
 import type { AppDeps, AppEnv, Session } from "./types.ts";
 import { uxRoutes } from "./ux/index.ts";
@@ -1190,6 +1191,7 @@ export function v1Routes(deps: AppDeps): Hono<AppEnv> {
   v1.route("/", mcpHubRoutes(deps)); // Universal External MCP Connector Hub
   v1.route("/", memoryRoutes(deps)); // Hybrid Hindsight-Grade Enterprise Brain Memory Engine
   v1.route("/", beaconRoutes(deps)); // Agent Beacon Cross-Harness Telemetry, Threat Engine & Skill Loop
+  v1.route("/", skillsRoutes(deps)); // Centralized Enterprise Skills Platform, Miner & SOUL Bridge
   v1.route("/", enterpriseRoutes(deps)); // Enterprise rules, dynamic workspaces, bootstrap & operate console
   v1.route("/", tokenRoutes()); // Scoped Personal Access Tokens for CLI & local stdio MCP bridges
 
